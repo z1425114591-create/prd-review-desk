@@ -1,0 +1,7 @@
+desktop/*.app/
+desktop/验证/
+desktop/回执/
+desktop/*.local.json
+__pycache__/
+*.pyc
+.DS_Store

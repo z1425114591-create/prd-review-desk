@@ -1,57 +1,55 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob:; style-src 'self'; worker-src blob:; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
-<title>需求审查工作台 · PRD Review</title>
-<link rel="stylesheet" href="style.css">
-<script defer src="app.js"></script>
-</head>
-<body>
-<header><div class="wrap nav">
-<strong><svg width="31" height="31" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 7v9q0 9-13 14Q3 25 3 16V7Z" fill="#64e5bc"/><path d="m10 16 4 4 8-9" stroke="#082b36" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>需求审查工作台</strong>
-<nav><span class="badge">公开版</span><button id="how">使用说明</button></nav>
-</div></header>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob:; worker-src blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob:; img-src data: blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer"><title>需求门禁 Agent · PRD Review</title><link rel="stylesheet" href="style.css?v=3"><script src="entry.js?v=3"></script></head><body>
+<header><div class="nav wrap">
+<div class="brand"><svg width="36" height="38" viewBox="0 0 40 40" fill="none"><path d="M20 1 37 9v10q0 12-17 20Q3 31 3 19V9z" fill="#3ce1c1"/><path d="M20 7 8 13v7q0 8 12 14z" fill="#18b59f"/><path d="m12 20 5.5 5.5L29 14" stroke="#0b2433" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><b>PRD Review</b><span>产品工作台</span></div>
+<nav><button data-nav="work" class="active">需求审查</button><button data-nav="history">审查记录</button><button data-nav="rules">规则库</button></nav>
+<div class="topright"><span class="secure"><i data-i="lock"></i>浏览器运行</span><button id="help" aria-label="使用帮助" title="使用帮助"><i data-i="help"></i></button></div></div></header>
 <main class="wrap">
-<div class="heading"><div><h1>提需前，先检查这份 PRD</h1><p>从用户实际操作倒推文档缺口，逐段给出修改建议。</p></div><span class="safe">●　正文仅在当前浏览器处理</span></div>
-<div class="grid">
-<article class="panel left" id="drop">
-<div class="row"><h2>需求文档</h2><button class="quiet" id="clear">清空</button></div>
-<div class="methods"><button id="choose">＋ 导入文档</button><button id="paste">粘贴正文</button><button id="link">飞书文档 ↗</button></div>
-<input type="file" id="file" hidden accept=".txt,.md,.markdown,.docx,.pdf">
-<div class="row meta"><span id="name">直接输入或拖入文档</span><span id="count">0 字</span></div>
-<textarea id="text" aria-label="需求正文" spellcheck="false" autocomplete="off" placeholder="在这里粘贴需求，或选择下方的示例。&#10;&#10;例如：用户点击「收藏」后，文章出现在收藏列表。"></textarea>
-<div class="row hint"><span>Word、PDF、Markdown、TXT</span><span>≤ 15 MB</span></div>
-<div id="info" role="status"></div>
-<div class="row range"><span>涉及端</span><div class="platform"><button aria-pressed="true">iOS</button><button aria-pressed="true">Android</button><button aria-pressed="false">PC</button></div></div>
-<button class="main" id="run">开始审查 <span>→</span></button>
-<div class="privacy">浏览器规则检查 · 无需登录 · 不上传文档</div>
-</article>
-<article class="panel right" id="result">
-<div class="row"><h2>文档修改</h2><div><button class="quiet" id="copy" disabled>复制清单</button><button id="export" disabled>导出修改稿</button></div></div>
-<div id="idle">
-<svg width="198" height="154" viewBox="0 0 208 158" fill="none" aria-hidden="true">
-<ellipse cx="103" cy="82" rx="91" ry="62" fill="#eaf8f4"/>
-<path d="m46 20 90 10-12 106-90-10z" stroke="#afd9d1" stroke-width="2" fill="#c7efe3"/>
-<rect x="61" y="14" width="90" height="116" rx="10" fill="white" stroke="#a6cbc6" stroke-width="2"/>
-<path d="M77 34h36M77 51h58M77 63h58M77 91h32M77 103h27" stroke="#c1d3db" stroke-width="5" stroke-linecap="round"/>
-<path d="M77 34h27" stroke="#0e9a85" stroke-width="5" stroke-linecap="round"/>
-<path d="m163 111 20 20" stroke="#08786e" stroke-width="10" stroke-linecap="round"/>
-<circle cx="144" cy="93" r="27" fill="white" stroke="#21a994" stroke-width="7"/><path d="m133 92 8 8 14-16" stroke="#0f8777" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
-<path d="M175 28v18M166 37h18M22 87v12M16 93h12" stroke="#6fcfb7" stroke-width="3" stroke-linecap="round"/>
-</svg>
-<h3>等待审查</h3><p>放入一份需求，查看需要补写或修改的原句。<br>每条建议都附修改原因和验收方法。</p><button id="example">试跑示例 →</button>
+<section id="work">
+<div class="intro"><div><h1>需求门禁 Agent <small>A1</small></h1><p>粘贴飞书链接、上传文档或粘贴正文，逐段找出缺口并生成修改稿。</p></div><button data-nav="rules" class="outline"><i data-i="list"></i>查看复盘规则</button></div>
+<div id="connection" hidden><span>本机完整版支持飞书读取、GPT-6.3 和本机代码预审。</span><div><button class="ghost" id="setup">如何启动</button><a href="#full" id="localEntry">进入本机完整版 →</a></div></div>
+<div class="workspace">
+<article class="panel input">
+<div class="row"><h2><i data-i="file"></i>需求文档</h2><button class="ghost" id="reset"><i data-i="undo"></i>重置</button></div>
+<div class="switch" id="modes"><button data-mode="link" class="active"><i data-i="link"></i>飞书链接</button><button data-mode="file"><i data-i="upload"></i>上传文档</button><button data-mode="text"><i data-i="paste"></i>粘贴正文</button></div>
+<div class="entry" id="entry">
+<button class="drop" id="drop">
+<svg viewBox="0 0 160 105" width="142" height="90" fill="none" aria-hidden="true"><defs><linearGradient id="f" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#62d6bf"/><stop offset="1" stop-color="#1ba790"/></linearGradient></defs>
+<ellipse cx="78" cy="92" rx="58" ry="6" fill="#cfebe5"/><g transform="rotate(-9 80 60)"><rect x="36" y="16" width="61" height="71" rx="7" fill="#a0e2d7"/><path d="M30 46q0-5 5-5h26l9 8h55v39H30Z" fill="#219482"/></g><g transform="rotate(8 88 50)"><path d="M59 8h38l16 15v60H59q-5 0-5-6V14q0-6 5-6Z" fill="white" stroke="#9fded3" stroke-width="1.5"/><path d="M96 8v11q0 5 5 5h12" fill="#d1f4ed"/><path d="M67 30h29M67 39h35M67 48h19" stroke="#84cec2" stroke-width="4" stroke-linecap="round"/></g><path d="M31 50h98q6 0 4 7l-8 29q-1 6-8 6H42q-6 0-7-6l-9-29q-2-7 5-7Z" fill="url(#f)"/><path d="M80 81V62m-8 8 8-8 8 8" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 26v12m-6-6h12m107-15v9m-4-5h9" stroke="#56c8b6" stroke-linecap="round" stroke-width="2.6"/><circle cx="144" cy="46" r="3" fill="#98ded0"/></svg>
+<strong>把需求文档拖到这里</strong><span>或 <b>点击选择文件</b></span><small>Word (.docx) · PDF · Markdown · TXT　≤ 15 MB</small>
+</button>
+<div id="editor" hidden><div class="filename"><span id="name"></span><button class="ghost" id="refreshDoc" hidden>重新读取并审查</button><span id="length"></span></div><textarea id="draft" aria-label="需求正文" placeholder="把 PRD 或一句话需求粘贴到这里…&#10;&#10;可以一并贴上会议结论、设计反馈或测试发现。"></textarea></div>
+<div id="linkform"><label for="url"><i data-i="link"></i>飞书文档链接</label><input id="url" type="url" placeholder="粘贴飞书文档或知识库链接" autocomplete="off" spellcheck="false">
+<p>通过本机飞书阅读器打开原文。受限文档首次可能需要登录，读完后在这里直接出结果。</p>
+<div class="actions"><span id="readState" role="status">支持 Doc、Docx 和知识库文档页</span><button id="cancelRead" hidden class="ghost">取消读取</button><button id="go" class="ghost">查看原文 ↗</button></div></div>
+
 </div>
-<section id="report" hidden><div id="summary" role="status"></div>
-<div class="tabs"><button data-show="edits" class="current">修改建议</button><button data-show="tests">验收清单</button></div>
-<div id="cards"></div></section>
-</article></div>
-<div class="row examplesTitle"><h2>试跑示例</h2><span>虚构场景 · 可自由改写</span></div>
-<div id="examples"></div>
-<footer>公开版运行通用规则，不接入私人账号、模型或代码仓库。请先核对建议，再用于正式需求。</footer>
-</main>
-<dialog id="help"><div class="row"><h2 id="title">使用说明</h2><button id="close">关闭</button></div>
-<div id="explain"><p>点击左侧「开始审查」，从用户入口、正常操作、失败恢复和状态保留等方面检查当前稿。点击建议旁的段落号可以定位原文。修改左侧副本并重新审查，检查问题是否消除。</p><p>支持粘贴文字、导入 Word 文档、文字型 PDF、Markdown 或 TXT。图片、扫描件、修订和复杂表格请自行核对。未命中规则不代表完整或已验收。</p><p>本页仅执行浏览器规则，不会向远端发送文档内容，也不会读取个人电脑的项目或账户。刷新页面前请导出修改稿。</p></div>
-<div id="feishu" hidden><p>在有权限的飞书浏览器页面打开文档，复制需要审查的文字，再回到这里粘贴。公开页不会使用你的飞书登录态。</p><input id="url" placeholder="粘贴飞书 docx、doc 或 wiki 链接" type="url" aria-label="飞书链接"><p id="urlerror"></p><button id="open" class="main">在浏览器打开原文 ↗</button></div>
-</dialog><div role="status" id="toast" hidden></div></body></html>
+<input hidden id="file" type="file" accept=".docx,.pdf,.txt,.md,.markdown">
+<div id="hint" role="status"></div>
+<div class="controls"><div class="scope"><b>涉及端</b><div id="platforms"><button data-p="iOS">iOS</button><button data-p="Android">Android</button><button data-p="PC">PC</button></div></div>
+<button id="run" class="primary"><i data-i="scan"></i><span>开始审查</span><i data-i="arrow"></i></button>
+<div class="privacy"><i data-i="shield"></i>正文和文件由浏览器处理。使用 GPT-6.3 请进入本机完整版。</div></div></article>
+<article class="panel output">
+<div class="row"><h2><i data-i="list"></i>审查结果</h2><div class="actions"><button id="save" class="ghost" disabled><i data-i="save"></i>保存记录</button><button id="export" class="ghost" disabled><i data-i="download"></i>导出修改稿</button></div></div>
+<div class="rail"><div>文档解析</div><div>复盘核对</div><div>代码预审</div><div>文档修改</div></div>
+<div id="idle">
+<svg viewBox="0 0 250 160" width="223" height="142" fill="none" aria-hidden="true">
+<defs><linearGradient id="g" x1=".5" x2=".5" y1="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e6f4f3"/></linearGradient><linearGradient id="h" x2=".5" y2="1"><stop stop-color="#55cfbd"/><stop offset="1" stop-color="#198c82"/></linearGradient></defs>
+<ellipse cx="125" cy="129" rx="87" ry="14" fill="#f1f6f8"/><ellipse cx="125" cy="126" rx="105" ry="24" stroke="#cfe5e5" stroke-dasharray="4 6"/>
+<g transform="rotate(-10 110 77)"><rect x="76" y="21" width="86" height="107" rx="11" fill="#e3efef" stroke="#c2dddf"/></g>
+<g transform="rotate(6 130 80)"><rect x="83" y="16" width="95" height="112" rx="11" fill="url(#g)" stroke="#adcfd1" stroke-width="1.7"/><rect x="102" y="34" width="29" height="6" rx="3" fill="#6db9b4"/>
+<path d="M121 59h36m-36 19h26m-26 20h33" stroke="#bdd8dc" stroke-width="5" stroke-linecap="round"/><path d="m101 58 4 4 7-8m-11 23 4 4 7-8m-11 24 4 4 7-8" stroke="#3bb6a6" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/></g>
+<circle cx="170" cy="98" r="28" fill="#fff" fill-opacity=".85" stroke="url(#h)" stroke-width="7"/><path d="m191 118 18 18" stroke="#198c82" stroke-width="10" stroke-linecap="round"/><path d="m160 98 7 7 13-15" stroke="#2aaf97" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M45 49h19m-9-9v18m146-24v11m-6-5h12" stroke="#7ccfc2" stroke-width="3" stroke-linecap="round"/><circle cx="37" cy="85" r="3" fill="#c6dfdf"/><circle cx="218" cy="64" r="4" fill="#c6dfdf"/></svg>
+<h3>等待审查</h3><p>读完原文，自动比对复盘场景并预审代码。<br>逐段给出缺口、原因和可粘贴的修改稿。</p>
+<button data-demo="inspire" class="ghost">试跑文章收藏样例<i data-i="arrow"></i></button></div>
+<div id="report" hidden></div></article>
+</div>
+<div class="examplehead"><h2>试跑样例</h2><span>用样例体验审查流程，以下均为虚构示例</span></div><div id="examples"></div>
+</section>
+<section id="history" hidden></section><section id="rules" hidden></section>
+<footer><span>PRD Review　/　A1 需求门禁</span><span>需求工作台　·　按段审查　·　不回写原文</span></footer></main>
+<dialog id="modal"><div class="row"><h2 id="modalTitle"></h2><button id="close" aria-label="关闭"><i data-i="x"></i></button></div><div id="info"></div></dialog><div role="status" id="toast" hidden></div>
+<input type="file" hidden multiple id="evidence" accept=".json">
+<script src="app.js?v=3"></script></body></html>

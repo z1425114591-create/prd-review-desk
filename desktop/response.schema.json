@@ -1,0 +1,52 @@
+{
+  "type": "object",
+  "properties": {
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "quote": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "basis": {
+            "type": "string"
+          },
+          "n": {
+            "type": "integer"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "补写",
+              "改写"
+            ]
+          }
+        },
+        "required": [
+          "quote",
+          "title",
+          "why",
+          "body",
+          "basis",
+          "n",
+          "op"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "edits"
+  ],
+  "additionalProperties": false
+}

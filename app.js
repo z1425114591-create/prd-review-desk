@@ -39,70 +39,682 @@ function inspect(raw,scope){
  if(has(/自动发送/) && has(/不自动发送|仅回填/) && has(/(?:^|[，。；\n])[^不\n。；]{0,18}自动发送/m))add('表述核对',/自动发送/,/分场景|仅当|仅限/,'检查两种发送时机是否属于同一入口','文中同时出现自动发送和仅回填，若针对同一入口，需统一。','当前入口只回填内容，用户确认后再发送。','从同一入口分别取消和确认，核对实际发送次数。','待确认');
  return edits;
 }
-if(typeof module!=='undefined')module.exports={inspect};
-if(typeof document!=='undefined'){
- const el=id=>document.getElementById(id),all=s=>Array.from(document.querySelectorAll(s)),draft=el('text');
- const txt=(tag,s,cls='')=>{const e=document.createElement(tag);e.textContent=s;e.className=cls;return e};
- let run=null,mode='edits',timer,reader,version=0;
- const toast=s=>{el('toast').textContent=s;el('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>el('toast').hidden=true,2600)};
- function change(){version++;run=null;el('report').hidden=true;el('idle').hidden=false;el('export').disabled=el('copy').disabled=true;el('count').textContent=draft.value.trim().length+' 字';el('info').textContent='';el('run').firstChild.nodeValue='开始审查 '}
- const replace=()=>!draft.value.trim()||confirm('替换当前文档及未导出的审查结果？');
- draft.oninput=change;
- const scope=()=>all('.platform button[aria-pressed=true]').map(b=>b.innerText);
- for(const b of all('.platform button'))b.onclick=()=>{if(b.getAttribute('aria-pressed')==='true'&&scope().length===1)return toast('请选择至少一个端');b.setAttribute('aria-pressed',String(b.getAttribute('aria-pressed')!=='true'));change()};
- const copy=async s=>{try{await navigator.clipboard.writeText(s);toast('已复制')}catch{const t=txt('textarea','');t.value=s;document.body.append(t);t.select();const ok=document.execCommand('copy');t.remove();toast(ok?'已复制':'请手动复制建议')}};
- function render(){
-  const cards=el('cards');cards.replaceChildren();
-  all('[data-show]').forEach(b=>b.classList.toggle('current',b.dataset.show===mode));
-  run.forEach((item,i)=>{
-   const card=txt('div','','item'),head=txt('div','','row'),go=txt('button','第 '+item.no+' 段 ↗','quiet');
-   head.append(txt('h3',(i+1)+'. '+item.title),go);card.append(head);
-   go.onclick=()=>{draft.focus();draft.setSelectionRange(item.start,item.start+item.line.length);draft.scrollTop=(item.no-1)/Math.max(1,draft.value.split('\n').length)*draft.scrollHeight};
-   if(mode==='edits'){
-    const use=txt('button','复制这段','quiet');
-    use.onclick=()=>copy(item.body);
-    card.append(txt('blockquote',item.line.slice(0,180)),txt('p',item.why),txt('div',item.body,'words'));
-    const foot=txt('div','','row');foot.append(txt('span',item.rule+' · 建议稿，待确认','evidence'),use);card.append(foot)
-   }else card.append(txt('div',item.test,'words'),txt('p','预期：'+item.body));
-   cards.append(card)
-  });
-  if(!run.length)cards.append(txt('p','未匹配明确缺口。请继续核对文档中的实际业务规则、图片和边界，当前结果不代表验收通过。','item'))
+
+;
+const rules=[
+ ['版本与范围','产品','先对齐人群、迭代与生效稿。文件较新不代表已经定稿。'],
+ ['入口覆盖','产品 / 设计','拆开谁看得到、谁能改、改动影响谁，并检查复用面板和排除入口。'],
+ ['操作与数据','产品 / 测试','区分点击、回填与提交。检查重复触发、已有草稿、取消和保留。'],
+ ['状态与返回','设计 / 测试','核等待、空数据、失败、恢复和重新进入。只对涉及的状态提出检查。'],
+ ['版本与存量','产品 / 研发','区分升级、新装、换号、旧状态，核对首显、完成与中断。'],
+ ['依赖与回退','研发 / 测试','区分失败、拒绝、不可用与迟到。核用户可见结果和恢复条件。'],
+ ['资格与补齐','产品 / 测试','按入口核入选、数量、来源、去重和禁补条件。'],
+ ['双端变更','产品','改期、拆单或重开须核当前单号、原文与变更记录。旧摘要可能没同步。'],
+ ['发布与实现','研发','核版本、渠道、完整提交与逐入口行为。标签、工单状态和仅搜到关键词均不足。'],
+ ['评审收尾','决策人','对照明确决定和适用范围。没有直接依据不代任何人表态。']
+];
+function evaluateDraft(text,scope,answers={},example=null){
+ const t=text.trim(), lines=t.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ const title=(lines[0]||'未命名需求').replace(/^[\s#*>\-]+/,'').slice(0,55)||'需求草稿';
+ const r={title,scope,patch:[],notes:[],questions:[],tests:[],summary:'',source:'本次输入的文档，行号按非空段落计。尚未核对外部原文及发布基线。',selected:[],history:false};
+ const match=re=>re.test(t), src=re=>{let i=lines.findIndex(s=>re.test(s));return i<0?'':'第 '+(i+1)+' 段 · '+lines[i].slice(0,115)};
+ const note=(kind,rule,body,re)=>r.notes.push([kind,rule,body,re?src(re):'']);
+ const test=(entry,action,expect)=>r.tests.push([entry,action,expect]);
+ const ask=(id,rule,q,why,opts,re)=>{
+   const ans=answers[id];
+   if(ans && ans.trim()){r.selected.push([q,ans]);r.patch.push(ans);return}
+   r.questions.push({id,rule,q,why,opts,source:src(re)});
+ };
+ const hist=example && example.text===t && example.scope.join()===scope.join() && example.patch;
+ if(hist){
+   Object.assign(r,{history:true,source:example.source,url:example.url,summary:example.summary,notes:example.notes.slice(),tests:example.tests.slice(),patch:[example.patch]});
+ }else{
+ const lib=false,featured=false,task=false,landing=false,negative=false,inspiration=match(/推荐位|推荐卡/);
+ const ui=match(/点击|点按|打开|入口|面板|按钮|列表|卡片|切换|对话|页面|界面|首页|搜索|滑动|展示|显示/);
+ const pending=/待定|待决|未决定|尚未确定|看情况|待拍板|二选一|待产品确认|未定|待商议/;
+ const clauses=t.split(/[，。！；\n,;！]/).map(s=>s.trim()).filter(Boolean);
+ const entryRe=/普通列表|首页|搜索结果|搜索页|详情页|对话页|列表页|设置页|个人中心|登录页|工作台|通知栏|侧边栏|输入框|引导页|更多菜单|新对话|分享页|编辑页|推荐区|(?:上传|收藏|提交|删除|发送|复制|下载|确认|授权|取消|忽略|重试|分享|连接|保存|编辑|添加|开始|继续|购买|导入|发布|导出|搜索|预览|生成|登录|退出|同步|查看|下一步|返回|重置)按钮/g;
+ let entries=[...new Set(t.match(entryRe)||[])].slice(0,14);
+ const quantified=/(?:至少|保底|不少于|不低于|固定(?:展示|显示)?|每次(?:展示|显示)|必须(?:展示|显示)|补(?:齐)?[至到])\s*(?:展示|显示|提供|推荐|返回|有|为)?\s*(\d{1,3}|[一二两三四五六七八九十])\s*(条|张|个|项|款)/;
+ const count=t.match(quantified)||t.match(/不足\s*(\d{1,3}|[一二两三四五六七八九十])\s*(条|张|个|项|款).{0,10}(?:需要|要|必须|应)补齐/);
+ const listed=match(/列表|卡片|推荐|展示|显示|结果/);
+ const fallback=match(/云控|运营池|备用池|兜底池|后台精选|预设(?:内容|卡片|问题)|默认列表|本地(?:内容|卡片|预设)/);
+ if(!match(/(?:\d+\.){1,2}\d+|本期|一期|二期|版本|本次|新增|本轮|这次|目标用户/))note('缺证据','R01','标注本次适用的用户、迭代与明确排除范围，便于核对前后两版。');
+ if(match(/#\d{5,}|调期|拆单|替代工单|原单/))note('产品核实','R08','对照关联单的当前迭代、改动记录和生效条款，不能只看旧摘要。',/#\d{5,}|调期|拆单|替代工单/);
+ if(count&&listed&&(!featured||inspiration)&&!negative){
+   const n=Number(count[1])||('零一二三四五六七八九十'.indexOf(count[1].replace('两','二'))), unit=count[2],target=n+' '+unit;
+   const promise=match(/(?:必须|需要|应当|需|要|用|会|做|进行|自动|云控|预设|兜底|后|来)补齐|补(?:齐)?[至到]|不足.{0,12}(?:则|时|就|，)补齐|不足.{0,16}补齐(?![？?])/)&&!clauses.some(s=>/不补齐|无需补齐|不用补齐|是否补齐|是否需要补齐|补齐.{0,6}待定/.test(s));
+   const all=match(/不足|不够|少于|缺少|缺口|少返回|低于/);
+   const resolved=answers.qty||'';
+   if(!promise&&!match(/不补齐|不拼接|仅展示实际|只展示已有|按实际|按有效|有几条展示几条/)){
+     ask('qty','R07','有效结果不足 '+target+'时，用户看到什么？','当前有最低数量承诺。不同兜底会影响内容来源和用户实际看到的数量。',[
+     ['云控内容补足','有效结果不足 '+target+'时，保留已有结果，按云控顺序去重补至 '+target+'。云控也不足时按有效数量展示。'],
+     ['预设内容补足','有效结果不足 '+target+'时，用预设内容去重补至 '+target+'，不足时按实际数量展示。'],
+     ['按实际数量展示','取消最低 '+target+' 的承诺，按合规结果的实际数量展示，不拼接内容。']],count[0]?new RegExp(count[0]):quantified);
+   }else if(promise){
+     if(!fallback)note('缺证据','R06','补齐目标已定。核对候选来自哪里、是否去重，以及全部候选仍不足时的已有约定。',/补齐|补至/);
+     if(!all)note('产品核实','R07','确认补齐触发条件是否仅限合规候选不足。',/补齐|补至/);
+   }else if(!resolved)note('产品核实','R07','最低数量与按实际条数展示可能冲突，先核同一入口的适用稿及豁免条件。',quantified);
+   test('数量边界','分别返回 '+n+'、'+Math.max(n-1,0)+'、0 '+unit+'，另备一条可用且不重复的候选。',resolved||(promise?'缺一条且有合规候选时应补至 '+target+'，足量不得多补。零条和来源不足分别核对。':'按选定的数量策略核对展示数与来源，尚未决定时保留待测。'));
+ }else if(!featured&&!negative&&inspiration&&match(/补齐|补足/)){
+  test('推荐内容','准备刚好足量、少一条、零条三组，检查可用候选和重复项。','对照本入口明确的补齐要求，记录展示结果、顺序和来源。');
  }
- function start(){
-  if(/^https?:\/\/\S+$/.test(draft.value.trim())){help(true);el('url').value=draft.value.trim();return}
-  if(draft.value.trim().length<2||draft.value.length>160000){el('info').textContent='请输入 2 至 16 万字的正文。';return}
-  run=inspect(draft.value,scope());mode='edits';el('report').hidden=false;el('idle').hidden=true;
-  el('summary').replaceChildren(txt('b','建议修改 '+run.length+' 处'),txt('span',scope().join(' / ')+'　·　请按实际产品决定确认后采用'));
-  el('export').disabled=el('copy').disabled=false;el('run').firstChild.nodeValue='重新审查 ';render();
-  if(innerWidth<=800)el('result').scrollIntoView({behavior:'smooth'})
+ const asyncUI=match(/加载|拉取|请求|网络|接口|推荐|搜索|上传|导入|同步|提交|权限|云控|保存/);
+ const fail=/失败|断网|超时|弱网|出错|加载不了|网络异常/;
+ if(asyncUI&&!lib&&!task&&!landing){
+   if(clauses.some(s=>fail.test(s)&&pending.test(s)) && !match(/(?:支付|扣款|删除)/)){
+     ask('failure','R04','加载失败时，用户怎么继续？','重试、保留旧内容和退出会产生不同的下一步。',[['提示并重试','加载失败时展示失败说明与「重试」，点击后重新加载，不重复追加结果。'],['保留上次内容','加载失败时保留上次成功内容并标明未更新，无历史内容时展示说明和重试入口。'],['提示并返回','加载失败时说明原因并提供返回入口，保留进入前的上下文。']],fail);
+   }else if(!match(fail)&&!answers.failure)note('设计核实','R04','未定位到异常后的可见结果。核原型是否已有失败提示及恢复入口，避免把无数据误当成失败。',/加载|请求|推荐|搜索|上传|同步|接口|权限/);
+   if(!match(/加载|等待|骨架|占位|处理中|进度/)&&listed)note('设计核实','R04','核对等待期间显示内容，以及请求结束后如何退出等待态。',/推荐|接口|列表|搜索/);
+   if(listed&&!match(/无结果|空态|为空|空列表|没有数据|暂无|无数据|零条|0\s*条|隐藏该|0\s*个/))note('缺证据','R04','未定位到零结果的表现。单测请求成功但结果为空，明确保留哪些区域、用户还能做什么。',/列表|推荐|卡片|结果/);
+   test('异常与恢复','断网进入，再恢复网络。与请求成功但没有内容的一组对照。',answers.failure||'核对异常提示、恢复入口和重复请求。未写明的表现请对照原型。');
  }
- const md=()=>['# 文档修改清单',scope().join(' / ')+' · 以下均为建议稿，需确认后采用。',...(run.length?run.map((x,i)=>'## '+(i+1)+'. '+x.title+' · 第 '+x.no+' 段\n\n> '+x.line.slice(0,180)+'\n\n'+x.why+'\n\n'+x.body):['未命中明确缺口。'])].join('\n\n');
- el('run').onclick=start;el('copy').onclick=()=>copy(md());
- el('export').onclick=()=>{const a=txt('a','');a.download='文档修改清单.md';a.href=URL.createObjectURL(new Blob([md()],{type:'text/markdown;charset=utf-8'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1800)};
- all('[data-show]').forEach(b=>b.onclick=()=>{mode=b.dataset.show;render()});
- function sample(i){if(!replace())return;el('name').textContent='示例 · '+samples[i][0];draft.value=samples[i][2];change();start()}
- samples.forEach(([name,detail],i)=>{const b=txt('button',name+' ↗');b.append(txt('small',detail));b.onclick=()=>sample(i);el('examples').append(b)});
- el('example').onclick=()=>sample(0);
- el('clear').onclick=()=>{if(!replace())return;draft.value='';change();el('name').textContent='直接输入或拖入文档';draft.focus()};
- function help(link){el('title').textContent=link?'从飞书导入':'使用说明';el('explain').hidden=link;el('feishu').hidden=!link;el('help').showModal()}
- el('link').onclick=()=>help(true);el('how').onclick=()=>help(false);el('close').onclick=()=>el('help').close();
- el('open').onclick=()=>{try{const u=new URL(el('url').value.trim());if(u.protocol!=='https:'||!/(^|\.)feishu\.cn$/i.test(u.hostname)||!/^\/(docx|doc|wiki)\/[a-z0-9_-]+\/?$/i.test(u.pathname)||u.username||u.password||u.port)throw Error();window.open(u.origin+u.pathname,'_blank','noreferrer,noopener');el('help').close()}catch{el('urlerror').textContent='请粘贴有效的飞书文档链接。'}};
- el('paste').onclick=()=>{draft.focus();toast('在输入框粘贴需要审查的正文')};
- el('choose').onclick=()=>el('file').click();el('file').onchange=()=>{const f=el('file').files[0];el('file').value='';if(f)load(f)};
- function helpers(){
-  if(!reader)reader=new Promise((yes,no)=>{const s=document.createElement('script');s.src='reader.js';s.onload=yes;s.onerror=()=>{reader=null;no(Error('解析组件加载失败，请粘贴正文。'))};document.head.append(s)});
-  return reader
+ if(!task&&match(/回填|带入|填入|预填|一键发送/)){
+  if(!match(/确认后发送|手动发送|点击发送|不自动发送|自动发送|直接发送|不发送|用户发送|由用户发送/)){
+    if(clauses.some(s=>pending.test(s)&&/发出|发起|发送|回填|带入|预填|提交/.test(s)))ask('send','R03','内容填入后何时发出？','直接发送会跳过用户检查内容的机会。',[['等待用户发送','点击后只填入输入框，允许编辑，由用户点击发送。'],['点击立即发送','点击后立即发送一次，操作入口明确标示会发送，重复点击不重复提交。']],/填入|回填|带入|预填/);
+    else note('缺证据','R03','未找到回填与真正发送的分界，先对照交互稿和请求记录。',/填入|回填|带入|预填/);
+  }
+  test('输入与发送','预留未发送草稿，点击入口，观察内容和发送次数，返回后再进。',answers.send||(match(/确认后发送|手动发送|不自动发送|由用户发送|不发送/)?'确认前不发送。确认一次只发一条，另核原草稿如何保留。':'按正文对照发送时机与草稿保留，不把填入等同于发送。'));
  }
- async function load(f){
-  if(!/\.(docx|txt|md|markdown|pdf)$/i.test(f.name)||!f.size||f.size>15728640)return toast('只支持 15 MB 以内的 Word、PDF、MD 或 TXT');
-  if(!replace())return;const id=++version;el('info').textContent='正在当前浏览器内解析…';el('run').disabled=true;
-  try{
-   await helpers();const doc=await parse(f);if(version!==id)return;
-   if(!doc.body.trim()||doc.body.length>160000)throw Error('未提取到文字或超出 16 万字，请粘贴正文。');
-   draft.value=doc.body;change();el('name').textContent=f.name;el('info').textContent=doc.warn||'文档已读取。请核对正文。';
-  }catch(e){if(version===id)el('info').textContent=e.message||'请改用粘贴正文。'}finally{el('run').disabled=false}
+ if(!lib&&!task&&match(/开关|设置项|偏好/) && !match(/保存|重启|重登|账号|下次|本次|本轮|仅当次/)){
+  if(clauses.some(s=>pending.test(s)&&/记住|范围|生效|保留|偏好|开关/.test(s)))ask('save','R02','切换后，对哪些操作生效？','不同保存范围会改变下次进入时的结果。',[['仅这一次','本次操作生效，结束后还原原有设置。'],['仅当前会话','本会话内保留选择，其他会话不变。'],['本机同账号','同一设备同一账号保存选择，下次进入继续使用，切换账号互不影响。']],/开关|设置项|偏好/);
+  else note('缺证据','R02','未定位到设置保留范围。请核会话、设备、账号与下一次操作的生效边界。',/开关|设置项|偏好/);
+  test('设置入口','切换后返回，再重启、换号。',answers.save||'核对选择在哪些入口保留，未决时记录差异。');
  }
- document.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();el('drop').classList.add('drag')}});
- document.addEventListener('dragleave',e=>{if(!e.relatedTarget)el('drop').classList.remove('drag')});
- document.addEventListener('drop',e=>{e.preventDefault();el('drop').classList.remove('drag');if(e.dataTransfer.files.length===1)load(e.dataTransfer.files[0])});
+ if(match(/授权|权限|相机|麦克风|定位|日历/)&&!lib&&!match(/拒绝|无权限|未授权|关闭权限|权限不足|撤销|撤权/)){
+  note('研发核实','R06','核首次未授权、明确拒绝、授权后再撤回三个分支，记录哪些功能仍能使用。',/授权|权限|相机|麦克风|定位|日历/);
+  test('权限入口','分别拒绝和撤回权限后进入目标页。','不越权读取，记录可继续操作的范围及恢复入口。');
+ }
+ const deletion=/(?:删除|移除|清空)(?!(?:了|本地|的|所有|已有|旧|本机|全部|应用|客户端|页面|当前|历史|用户|对话|相关|对应|\s){0,5}(?:缓存|进度|状态|动画|提示|高亮|焦点|输入框|图标|占位|标记|搜索词|搜索框|加载态|选中态|选择态|入口|气泡|弹窗|面板|按钮|文案))/;
+ if(match(deletion)&&!match(/撤销|确认删除|二次确认|不可恢复|仅移除|不删除|回收站/)){
+  note('产品核实','R03','区分从列表移除和删除原数据，核对取消、关联内容和可恢复范围。',deletion);
+  test('删除入口','用可恢复的测试数据，比较取消和确认，返回后重进。','核对原对象、关联内容和同步范围，取消不得变更数据。');
+ }
+ if(match(/PC|桌面端|电脑端|跨端|多端/i)&&scope.some(p=>p!=='PC')&&!match(/本期不含PC|PC 不涉及|不涉及 PC|排除 PC|不做 PC/i)){
+  if(!match(/差异|各端|长按|手势|点按|独立保存|不互通|分端|触摸/))note('研发核实','R02','对齐实际涉及的端、字段缺失和旧端兼容。PC 悬停或右键操作需给手机上的入口。',/PC|桌面端|电脑端|跨端|多端/i);
+  test('跨端对照','用相同账号和对象分别操作涉及的端。','核对数据、操作方式、状态保留和允许的差异。');
+ }
+ if(match(/Redis|Protobuf|RecyclerView|SQLite|数据库索引|技术选型|缓存框架|WebSocket/i))note('技术选择','R03','不改变用户可见结果的实现方式交给研发。验收正文保留用户动作与可观察结果。',/Redis|Protobuf|RecyclerView|SQLite|数据库索引|技术选型|缓存框架|WebSocket/i);
+ if(!lib&&!task&&!landing&&!featured){
+  let n=0;
+  for(const clause of clauses){
+   if(!pending.test(clause)||clause.length>82||!/(?:是否|还是)/.test(clause))continue;
+   if(/技术选型|数据库|缓存|框架|SDK|接口字段|代码|服务端|客户端实现|领导|权限审批/.test(clause))continue;
+   if((r.questions.some(x=>x.id==='failure')||answers.failure)&&fail.test(clause))continue;
+   if((r.questions.some(x=>x.id==='qty')||answers.qty)&&/补齐|不足|保底|补足/.test(clause))continue;
+   if((r.questions.some(x=>x.id==='send')||answers.send)&&/发送|发出|回填/.test(clause))continue;
+   if((r.questions.some(x=>x.id==='save')||answers.save)&&/保留|生效|开关/.test(clause))continue;
+   const phrase=clause.replace(/(?:待定|待决|未决定|尚未确定|待拍板|二选一|待产品确认|未定|待商议|[？?：:])/g,'').trim();
+   const ref=new RegExp(clause.replace(/[.*+?^\${}()|[\]\\]/g,'\\$&'));
+   if(phrase.includes('是否')){
+    const [condition,what]=phrase.split('是否');
+    if(!what||what.length<2||what.length>32)continue;
+    const act=what.replace(/^需要|^要/,'');
+    const prefix=condition?condition+'，':'';
+    ask('branch'+n++,'R10',phrase+'？','该条明确标注待决。核对选项是否符合原意，也可直接写下选择。',[['是，'+what,prefix+what+'。'],['否，'+(what.startsWith('需要')?'无需':'不')+act,prefix+(what.startsWith('需要')?'无需':'不')+act+'。']],ref);
+   }else{
+    const choices=phrase.split('还是');if(choices.length!==2||!choices.every(x=>x.length>1&&x.length<=30))continue;
+    ask('branch'+n++,'R10',phrase+'？','原文列出两种行为。选择实际生效的一种，补充适用条件。',choices.map(x=>[x,'该场景采用「'+x+'」。']),ref);
+   }
+   if(n>=4)break
+  }
+ }
+ if(match(/线上已|已经上线|已发布|已合入|已修复|漏做|已提测/))note('缺证据','R09','文档描述不能证明实际发布或实现漏做。请补同一构建、配置、预期与复现记录。',/线上已|已经上线|已发布|已合入|已修复|漏做|已提测/);
+ if(!entries.length&&!task&&!lib&&!landing&&!featured)note('缺证据','R02','未定位到明确的触发入口。补充谁在什么条件下，从哪里执行哪个动作。');
+ if(match(pending)&&!r.questions.length&&!r.selected.length)note('产品核实','R10','原文有待定表述，先比对最近明确反馈。若仍影响用户行为，再交产品选择。',pending);
+ const direct=lines.filter(s=>!pending.test(s)&&!/^#|原型|旧版|已废弃|历史|曾经|原来|建议|待核|技术|可能|接口|Redis|Protobuf|RecyclerView|[？?]/.test(s)&&s.length<=180&&/点击|点按|进入|长按|返回|禁止|不得|仅展示|不允许|不自动|保留|选择后|只展示|切换后|完成后|显示|上传后/.test(s));
+ if(!r.questions.length&&!r.patch.length&&!lib&&!task&&!landing){r.patch.push(...direct.filter(s=>!answers.qty||!quantified.test(s)).slice(0,3));if(r.patch.length)r.quoted=true;}
+ if(!lib&&!task&&!landing)for(const e of entries.slice(0,7)){
+   const s=direct.find(x=>x.includes(e)&&x.length>5&&(!answers.qty||!quantified.test(x)));
+   test(e,'按文档从「'+e+'」触发，完成后返回并再次进入。',s?'核对原句「'+s+'」并记录返回状态。':'核对触发对象、操作结果与返回状态，缺少明确预期时先补证。');
+ }
+ if(!r.tests.length)test(ui?'主流程':'入口待定位','准备目标人群样本和不符合条件的对照组，分别执行核心操作。','补充可观察结果、禁止行为和重复进入的预期后再验收。');
+ if(!ui&&!direct.length)note('缺证据','R03','尚未识别具体的用户动作与结果，需核原文中的触发条件和验收预期。');
+ r.summary=r.questions.length?'先确定会改变用户体验的选择，再核对剩余证据。':r.selected.length?'已把本轮选择整理进补充稿。请核对余下的文档与代码证据。':'未识别到必须二选一的产品问题。请核对正文依据、入口与代码证据。';
+ }
+ r.status=r.questions.length?'需补决策':'待核实';
+ r.notes.push(['代码预审','R09',r.history?'历史资料仅供对照，不能证明当前版本。重新提需前须核本次发布与入口链路。':'缺少本需求同批发布与代码证据。核对 '+scope.join('、')+' 的渠道版本、完整提交、逐入口调用和返回结果。']);
+ return r;
 }
+
+;
+// Compare the actual text with the applicable user-visible results. No code hit can decide a product rule.
+function compactDraft(s){return String(s||'').replace(/[\s\p{P}\p{S}]/gu,'').toLowerCase()}
+function lineMap(raw){
+ let group='',section='',out=[];
+ for(const row of raw.split(/\r?\n/)){
+  const quote=row.trim();if(!quote)continue;
+  if(/^(?:[一二三四五六七八九十]+、|#{1,3}\s)/.test(quote)&&quote.length<56){group=quote.replace(/^#+\s*/,'');section=''}
+  if(/^(?:\d{1,2}[.、]\s*需求|[0-9]+(?:\.[0-9]+)+[ \u3000])/.test(quote)&&quote.length<45)section=quote;
+  out.push({n:out.length+1,quote,where:section||group||'需求正文'})
+ }
+ return out
+}
+function docGaps(raw,r,answers={},model=[]){
+ const rows=lineMap(raw),t=rows.map(l=>l.quote).join('\n'),full=compactDraft(t);
+ const active=rows.filter(l=>!/^旧版(?:原型|方案)|^已废弃|^历史参考|^原型已作废/.test(l.quote));
+ const seen=re=>re.test(t),hit=id=>(r.cases||[]).some(c=>c.id===id),suggestions=[],done=new Set();
+ const find=pat=>typeof pat==='number'?rows[pat-1]:active.find(l=>pat.test(l.quote))||rows[0];
+ const best=(...p)=>p.find(seen)||p[0];
+ const add=(title,pattern,why,body,basis,tag='建议稿',op='补写')=>{
+  const loc=find(pattern),clean=compactDraft(body);
+  const undecided=loc&&/是否|还是|待定|待决|未决定|待产品确认/.test(loc.quote);
+  const present=full.includes(clean)&&!(undecided&&['待选择','已选择'].includes(tag));
+  if(!loc||!clean||present||done.has(clean)||suggestions.some(e=>e.title===title))return;
+  done.add(clean);
+  const focus=typeof pattern==='number'?'':loc.quote.match(pattern)?.[0]||'';
+  suggestions.push({...loc,title,why,body,basis,tag,op,focus});
+ };
+
+ for(const e of r.findings||[])add(e.title,e.no,e.why,e.body,e.rule+' · 需核对当前交互稿','建议稿',e.action);
+ const linkId={qty:/不足|至少|保底/,send:/回填|发送|带入|预填/,failure:/失败|异常|超时/,save:/开关|生效/};
+ for(const q of r.questions){
+  const n=Number((q.source||'').match(/^第 (\d+)/)?.[1]);
+  add(q.q,n||linkId[q.id]||/待定/,q.why,q.opts[0][1],q.rule+' · 可在「待决」选择其他写法','待选择','改写')
+ }
+ for(const [title,answer] of r.selected){
+  const id=Object.keys(answers).find(id=>answers[id]===answer);
+  add(title,linkId[id]||/待定|待决/,'本轮已确认，需把决定写回对应条款。',answer,'你在本轮确认的选择','已选择','改写')
+ }
+ for(const e of r.reviewEdits||[])if(e&&e.quote&&e.body&&t.includes(e.quote))add(e.title,rows.find(x=>x.quote.includes(e.quote))?.n,e.why,e.body,e.basis,'审查建议',e.op);
+ for(const z of model){
+  if(!rows[z.n-1]?.quote.includes(z.quote)||!z.quote.trim()||z.quote.length<3||z.body.trim().length<5)continue;
+  if(suggestions.some(x=>x.n===z.n&&(x.title===z.title||compactDraft(x.body).includes(compactDraft(z.body)))))continue;
+  add(z.title,z.n,z.why,z.body,'GPT-6.3 Astra · '+z.basis,'模型建议',z.op)
+ }
+ suggestions.sort((a,b)=>['待选择','已选择','已有依据'].indexOf(b.tag)<0&&['待选择','已选择','已有依据'].includes(a.tag)?-1:['待选择','已选择','已有依据'].includes(b.tag)&&!['待选择','已选择','已有依据'].includes(a.tag)?1:a.n-b.n);
+ r.edits=suggestions;
+ r.patch=suggestions.filter(x=>x.tag!=='待选择').map(x=>x.body);
+ r.quoted=false;
+ r.docSummary=overview(r,rows);
+ return r
+}
+function overview(r,rows){
+ const items=r.edits,questions=items.filter(x=>x.tag==='待选择').length;
+ const ready=items.filter(x=>['已有依据','已选择'].includes(x.tag)).length;
+ const n=items.length-ready-questions;
+ const count=[ready&&ready+' 处有明确依据',questions&&questions+' 处待你决定',n&&n+' 处建议待确认'].filter(Boolean).join('，');
+ if(!items.length)return rows.length<3?'现有正文较短，暂未定位到可直接修改的条款。可用完整稿复审。':'在已读正文和适用规则内，暂未发现有依据的补写或改写项。';
+ const labels=items.slice(0,2).map(x=>'「'+x.title.replace(/[？。]$/,'')+'」').join('、');
+ const gap=items.some(x=>/失败|重复|撤回/.test(x.title))?'重点检查中断和恢复后的用户体验。':'优先看'+labels+'。';
+ return count+'。'+gap
+}
+
+
+
+;
+function editCopy(e){return e.body}
+function kindLabel(e){return e.tag==='待选择'?'备选写法，待你选择':e.tag==='模型建议'?'模型建议，待确认':e.tag==='建议稿'?'建议稿，待确认':e.tag}
+function quoteGap(e){
+ const i=e.quote.length<=155?0:Math.max(0,e.quote.indexOf(e.focus||e.quote.slice(0,6))-20);
+ return (i?'…':'')+e.quote.slice(i,i+155)+(i+155<e.quote.length?'…':'')
+}
+function editsMarkdown(r){
+ const rows=r.edits||[];
+ return ['# '+r.title+' · 文档修改清单',r.docSummary,r.aiInfo||'本机规则检查','依据为已读正文。建议稿和备选项需确认，未写回原文。'+(r.hasImages?' 图片或嵌入内容需另行核对。':''),
+ ...rows.map((e,i)=>['## '+(i+1)+'. '+e.title+' · '+e.op+' · '+kindLabel(e),e.where+'　·　第 '+e.n+' 段','> '+quoteGap(e),'**修改原因**　'+e.why,'**'+(e.op==='补写'?'建议补入':'建议替换')+'**　'+editCopy(e),'**依据**　'+e.basis].join('\n\n'))].filter(Boolean).join('\n\n')
+}
+function grade(e){return ['已选择','已有依据'].includes(e.tag)?'confirmed':e.tag==='待选择'?'decide':'recommend'}
+function modelPayload(r){
+ const clip=s=>String(s).replace(/https?:\/\/[^\s<>]+/gi,'[链接]').replace(/\b[a-f0-9]{40,64}\b/ig,'[提交]').replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/ig,'[邮箱]');
+ return {正文:lineMap(text()).map(e=>clip(e.quote)),范围:[...r.scope],本次选择:r.selected.map(s=>s.map(clip)),匹配复盘:r.cases.slice(0,9).map(x=>clip(x.id+' '+x.check)),预审提示:(r.code?.risks||[]).map(clip),已有修改建议:r.edits.filter(e=>e.tag!=='模型建议').map(e=>clip(e.title+' '+e.body))}
+}
+function editsPanel(r){
+ const list=r.edits;
+ const intro=`<div class="editTools"><b>按原文修改</b>
+ <div class="actions">${list.length?'<button class="ghost green" id="allEdits">复制修改清单</button>':''}</div></div>
+  ${r.hasImages?'<p class="picwarn">本次依据文字判断。请对照 '+r.hasImages+' 处图片或嵌入内容，避免重复补写。</p>':''}`;
+ return intro+(list.length?list.map((e,i)=>`<article class="editItem ${grade(e)}">
+ <div class="kicker"><span>${esc(e.op)} · ${esc(kindLabel(e))}</span><button class="ghost green" data-locate="${i}">定位第 ${e.n} 段 ↗</button></div>
+ <h4>${i+1}. ${esc(e.title)}</h4><div class="source">${esc(e.where)}</div><blockquote>${esc(quoteGap(e))}</blockquote>
+ <p>${esc(e.why)}</p><section><b>${e.tag==='待选择'?'可选写法':e.op==='补写'?'建议在此补充':e.op==='改词'?'替换后的原句':'建议改成'}</b><p>${esc(editCopy(e))}</p></section>
+ <div class="kicker"><span class="source">${esc(e.basis)}</span>${e.tag==='待选择'?'<button class="ghost green" data-tab="ask">去选择 →</button>':'<button class="ghost green" data-snippet="'+i+'">复制这段</button>'}</div>
+ </article>`).join(''):'<div class="notice">本轮没有可定位的改动。发布和实测证据请单独查看「代码预审」。</div>')+
+ `<div class="source">${esc(r.source)} ${r.url?'<a target="_blank" rel="noreferrer" href="'+esc(r.url)+'">打开飞书原文 ↗</a>':''}</div>`
+}
+function locateEdit(e){
+ const draft=$('draft');mode('text');
+ const list=[...draft.value.matchAll(/[^\r\n]+/g)].filter(m=>m[0].trim()),m=list[e.n-1];
+ if(!m||m[0].trim()!==e.quote)return toast('原文已变化，请重新审查。');
+ const a=m.index+m[0].indexOf(e.quote);
+ draft.focus({preventScroll:true});
+ const before=draft.value.slice(0,a),mirror=document.createElement('div'),style=getComputedStyle(draft);
+ for(const k of ['font','lineHeight','padding','boxSizing','wordBreak','letterSpacing','overflowWrap','whiteSpace'])mirror.style[k]=style[k];
+ Object.assign(mirror.style,{position:'absolute',visibility:'hidden',width:draft.clientWidth+'px',height:'auto'});
+ mirror.textContent=before+'|';document.body.append(mirror);
+ draft.setSelectionRange(a,a+e.quote.length);draft.scrollTop=Math.max(0,mirror.offsetHeight-72);mirror.remove();
+ if(innerWidth<831)draft.scrollIntoView({block:'center'})
+}
+function setRunButton(){
+ const busy=report?.aiBusy;
+ const btn=$('run');btn.disabled=!!busy||loading;
+ btn.querySelector('span').textContent=busy?(report.aiSending?'GPT-6.3 审查中…':'准备审查材料…'):!$('linkform').hidden?'读取并审查':report?'重新审查':'开始审查';
+ $('save').disabled=$('export').disabled=!report||!!busy;
+ for(const id of ['apply','retryCode','proof','fullEvidence','allEdits','refreshDoc'])if($(id))$(id).disabled=!!busy;
+}
+async function directReview(r,refresh){
+ const current=()=>report===r;
+ try{
+  await auto03(r,refresh);
+  if(!current()||!r.aiBusy)return;
+  const payload=modelPayload(r);
+  r.aiSending=true;r.aiInfo='GPT-6.3 Astra 正在逐段审查原文。下方为本机初审，等待合并模型结果。';
+  render();
+  const res=await fetch('/astra',{method:'POST',headers:jsonHeaders,body:JSON.stringify({confirmed:'gpt-6.3-astra',payload})});
+  if(!current())return;
+  const data=await res.json();
+  if(!current())return;
+  if(!res.ok||!Array.isArray(data.edits))throw Error(data.error||'模型未返回可用的修改清单。');
+  r.suggestions=data.edits;docGaps(text(),r,answers,r.suggestions);
+  const n=r.edits.filter(x=>x.tag==='模型建议').length;
+  r.aiDone=true;
+  r.aiInfo='GPT-6.3 Astra 已完成审查。'+(n?'合并了 '+n+' 条模型建议。':'未新增可定位的修改。')+((data.skipped||0)+data.edits.length-n?'已过滤重复或无法定位的建议。':'');
+  if(n&&r.status==='可提需'){r.status='待核实';trail.push(r.status);r.summary='模型建议需与当前稿核对。'}
+ }catch(err){
+  if(!current())return;
+  r.aiError=true;
+  r.aiInfo='GPT-6.3 审查未完成，当前仅有本机结果。'+(err.message==='Failed to fetch'?'请检查工作台服务。':err.message)+' 可在左侧重新审查。';
+  if(r.status==='可提需'){r.status='待核实';trail.push(r.status)}
+ }finally{
+  if(current()){r.aiBusy=false;r.aiSending=false;render();toast(r.aiInfo)}
+ }
+}
+function editButtons(r){
+ setRunButton();
+ if($('allEdits'))$('allEdits').onclick=()=>copy(editsMarkdown(r));
+ all('[data-snippet]').forEach(b=>b.onclick=()=>copy(editCopy(r.edits[Number(b.dataset.snippet)])));
+ all('[data-locate]').forEach(b=>b.onclick=()=>locateEdit(r.edits[Number(b.dataset.locate)]));
+}
+
+
+;
+function stageLabel(){
+ const p=report?.code;
+ const el=$('codeState');if(!el||!p)return;
+ el.className='codeState '+(p.busy?'progressing':p.passed?'ok':'');
+ el.textContent=report?.history||demo?'查看样例说明':p.busy?'代码预审中…':p.passed?'代码记录已核验':p.error?'代码预审受限 · 查看原因':'代码待核实 · 查看逐端依据';
+ const summary=$('current03');
+ if(summary){
+  const rows=p.rows||[];
+  summary.textContent=p.busy?(rows.length?'已对照发布记录，正在检索固定提交…':'正在核对本机预审配置…'):p.error||p.passed?'':rows.length?rows.map(b=>b.label+(b.selected===false?'（对照）':'')+' '+(b.safe?b.version:'未核实')).join('　')+'　· 当前线上待核':p.note||'';
+  summary.hidden=!summary.textContent;
+ }
+ const bar=document.querySelectorAll('.rail div')[2];
+ if(bar)bar.className=p.passed?'done':'todo'
+}
+
+
+
+;
+
+const jsonHeaders={'Content-Type':'application/json','X-Desk-Review':'1'};
+const demos=samples.map(([name,label,text],i)=>({key:['inspire','search','signup','settings'][i],color:['mint','orange','blue','purple'][i],icon:['file','scan','list','check'][i],name,label,text,scope:['iOS','Android']}));
+function apply01(raw,r,answers={}){
+ const skip=new Set();
+ const decided=id=>answers[id]||r.questions.some(q=>q.id===id);
+ if(decided('save')){skip.add('设置范围');skip.add('生效时点')}
+ if(decided('send'))skip.add('输入行为');
+ if(decided('failure')){skip.add('异常与恢复');skip.add('失败恢复')}
+ r.findings=inspect(raw,r.scope).filter(x=>!skip.has(x.rule));
+ r.cases=r.findings.map(e=>({id:e.rule,check:e.title,why:e.why,test:e.test,no:e.no}));
+ r.tests.push(...r.findings.map(e=>[e.rule+' · 第 '+e.no+' 段',e.test,'对照确认后的条款。当前建议为「'+e.body+'」']));
+ if(r.questions.length)r.status='需补决策';
+ return r
+}
+function retroView(r){
+ return '<div class="notice">按当前原稿匹配通用场景。以下是需要对照的风险，写法可在「文档修改」查看。</div>'+
+ (r.cases.map(c=>`<div class="item"><div class="label">${esc(c.id)}　·　第 ${c.no} 段</div><h4>${esc(c.check)}</h4><p>${esc(c.why)}</p><div class="source">验收　${esc(c.test)}</div></div>`).join('')||'<p class="source">没有命中专门场景。仍需核对当前原文、待决项和证据。</p>')
+}
+function codeView(r){
+ const c=r.code||{};
+ return `<div class="notice">${esc(c.busy?'正在核对本机资料…':c.error||c.note||'等待核对本机资料。')}</div>`+
+ (c.rows||[]).map(b=>`<div class="item"><div class="label">${esc(b.label)}　·　${esc(b.version||'线上未确认')}</div><h4>${esc(b.note)}</h4>
+ ${b.sha?'<div class="source">'+esc(b.sha)+'</div>':''}
+ ${(b.locations||[]).map(l=>'<div class="source">'+esc(l.file+' · 第 '+l.line+' 行')+'</div>').join('')}
+ <p>分别核对入口、触发条件、状态变化、返回与异常。单凭文字命中无法证明已实现或漏做。</p></div>`).join('')+
+ (server?'<button class="ghost green" id="retryCode">重新预审</button>':'<button class="ghost green" id="setupCode">如何启动本机完整版 →</button>')
+}
+function codeExport(r){
+ const c=r.code||{};
+ return ['## 代码预审',c.error||c.note||'待核实',...(c.rows||[]).map(b=>[b.label,b.version||'线上未确认',b.sha||'',b.note,...(b.locations||[]).map(l=>l.file+'#'+l.line)].join('　'))].join('\n\n')
+}
+async function auto03(r,refresh=false){
+ const local=server&&!demo;
+ const c=r.code={rows:[],risks:[],busy:!!local,passed:false};
+ const reason=demo?'试跑样例不读取仓库。':!server?'浏览器版未连接本机仓库。进入本机完整版后，在自己的设备上核对代码。':'';
+ c.note=reason;
+ if(!local)c.rows=r.scope.map(label=>({label,note:'缺少已核实的发布记录和本次提交证据'}));
+ else try{
+  stageLabel();
+  const terms=[...new Set(text().match(/收藏|搜索|报名|提醒|登录|上传|提交|设置|保存|删除|重试|取消|返回|超时|授权|预填|回填|发送|加载|下载|导入|导出|分享|开关|升级|同步|编辑|刷新|[a-zA-Z][a-zA-Z0-9_]{3,40}/g)||[])].slice(0,10);
+  const res=await fetch('/preflight',{method:'POST',headers:jsonHeaders,body:JSON.stringify({scope:r.scope,terms})});
+  const body=await res.json();
+  if(!res.ok||!Array.isArray(body.rows))throw Error(body.error||'未取得预审证据');
+  c.rows=body.rows;c.note=body.note;c.risks=body.rows.map(b=>b.label+' · '+b.note.split(' 本机分支')[0]);
+ }catch(e){c.error='预审待核实。'+e.message}
+ c.busy=false;c.finished=true;
+ if(report===r){if(tab==='code')render();else stageLabel()}
+}
+function setup(){
+ modal('在自己的电脑上使用完整版',`<p>本机完整版在浏览器里打开，可读取飞书原文并调用本人已登录的 Codex。个人账号、浏览器登录和代码库彼此独立。</p>
+ <p><b>已经启动过</b><br>确认本机服务仍在运行，直接<a href="http://127.0.0.1:18762/" target="_blank" rel="noopener noreferrer"> 打开本机完整版 ↗</a>。有未保存的正文时，可在新页面粘贴。</p>
+ <p><b>第一次使用 Mac</b><br><a href="https://github.com/z1425114591-create/prd-review-desk/archive/refs/heads/main.zip" rel="noreferrer">下载工作台源码与启动器 ↓</a><br>解压后按 README 配置 Python 3、Swift 与 Codex，检查源码后运行 start.command。使用飞书时在阅读器中完成登录。</p>
+ <p>没有本机服务时，仍可直接粘贴正文或上传文件进行浏览器规则检查。网页版不保存账号，也不会代你调用别人的模型或仓库。</p>`)
+}
+
+
+;
+'use strict';
+const $=id=>document.getElementById(id), all=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const svgPaths={lock:'M5 10h14v11H5z M8 10V7a4 4 0 1 1 8 0v3 M12 14v3',shield:'M12 2l9 4v6q-1 7-9 10-8-3-9-10V6z M8 12l3 3 5-6',help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 5 2q-2 1-2 3M12 17v.1',file:'M5 2h9l5 5v15H5z M14 2v6h5 M9 12h6m-6 4h4',undo:'M3 10a9 9 0 1 1 2 8 M3 4v6h6',upload:'M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',paste:'M8 5H5v16h14V5h-3M8 3h8v4H8z M9 11h6m-6 5h5',link:'M9 15l6-6m-4-2 3-3a5 5 0 0 1 7 7l-3 3m-5 3-3 3a5 5 0 0 1-7-7l3-3',scan:'M3 8V3h5m8 0h5v5m0 8v5h-5M8 21H3v-5M3 12h18',arrow:'M3 12h17m-7-7 7 7-7 7',list:'M9 5h12M9 12h12M9 19h12 M2 4l2 2 3-4M2 11l2 2 3-4M2 18l2 2 3-4',save:'M4 3h13l4 4v14H4zM8 3v6h8V3M8 21v-7h9v7',spark:'M10 4l2.2 6.8L19 13l-6.8 2.2L10 22l-2.2-6.8L1 13l6.8-2.2zM19 1v7m-3.5-3.5h7',check:'m4 12 5 5L20 6',bulb:'M8 17c0-3-4-4-4-8a8 8 0 0 1 16 0c0 4-4 5-4 8ZM9 21h6M12 17v-6l3-3m-3 3L9 8',clock:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 3',arrowup:'M4 20h16M12 16V3M6 9l6-6 6 6',book:'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',star:'M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z',right:'m9 5 7 7-7 7',x:'M5 5l14 14M5 19 19 5'};
+const icon=k=>`<svg aria-hidden="true" class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${svgPaths[k]}"/></svg>`;
+all('[data-i]').forEach(el=>el.innerHTML=icon(el.dataset.i));
+const order=['iOS','Android','PC'], key='prd-review-desk-v2', server=location.origin==='http://127.0.0.1:18762';
+let scope=order.slice(0,2),name='',demo=null,report=null,answers={},pending={},round=0,tab='ask',trail=[],version=0,timer,loading=false;
+const text=()=>$('draft').value.trim();
+function toast(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,3000)}
+function modal(title,html){$('modalTitle').textContent=title;$('info').innerHTML=html;if(!$('modal').open)$('modal').showModal()}
+$('close').onclick=()=>$('modal').close();
+function navigate(k){for(let n of ['work','rules','history'])$(n).hidden=n!==k;all('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===k));if(k==='history')records();window.scrollTo(0,0)}
+function mode(k){all('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===k);b.setAttribute('aria-pressed',b.dataset.mode===k)});$('drop').hidden=k!=='file';$('editor').hidden=k!=='text';$('linkform').hidden=k!=='link';$('run').querySelector('span').textContent=k==='link'?'读取并审查':report?'重新审查':'开始审查';if(k==='link'){$('url').focus({preventScroll:true});setReadState('支持 Doc、Docx 和知识库文档页')}if(k==='text')$('draft').focus({preventScroll:true});if(report?.aiBusy)setRunButton()}
+function platforms(){all('[data-p]').forEach(b=>{let on=scope.includes(b.dataset.p);b.setAttribute('aria-pressed',on);b.classList.toggle('on',on);b.innerHTML=(on?icon('check'):'')+b.dataset.p})}
+function meta(){$('length').textContent=text().length+' 字';$('name').textContent=name||'需求正文';platforms()}
+function invalidate(reset=true){
+ stopReading();fromFeishu=null;$('refreshDoc').hidden=true;
+ version++;loading=false;$('run').disabled=false;report=null;pending={};if(reset){demo=null;answers={};round=0;trail=[]}
+ $('idle').hidden=false;$('report').hidden=true;$('report').innerHTML='';$('save').disabled=$('export').disabled=true;all('.rail div').forEach(b=>b.className='');document.querySelector('.workspace').classList.remove('reviewing');
+ $('hint').textContent='';setRunButton();meta()
+}
+function insert(content,filename='',ex=null){invalidate();$('draft').value=content;name=filename;demo=ex;
+ if(ex)scope=ex.scope.slice();else{scope=order.slice(0,2);detect()}
+ meta();mode('text');$('draft').scrollTop=0}
+function detect(){let t=text(),p=[];if(/iOS|iPhone|苹果端|移动端|手机端/i.test(t))p.push('iOS');if(/Android|安卓|移动端|手机端/i.test(t))p.push('Android');if(/PC端|\bPC\b|桌面端|电脑端|PC侧|PC版/i.test(t)&&!/暂不涉及\s*PC|不涉及\s*PC|不含\s*PC|排除\s*PC/i.test(t))p.push('PC');if(p.length)scope=p}
+function protect(action){if(!text()&&!$('url').value){action();return}
+ modal('替换当前文档？','<p>未保存的正文和审查结果会被替换。已经保存的记录不受影响。</p><div class="actions"><button id="replace" class="soft">继续替换</button><button id="cancel" class="ghost">保留当前文档</button></div>');
+ $('replace').onclick=()=>{$('modal').close();action()};$('cancel').onclick=()=>$('modal').close()}
+$('reset').onclick=()=>protect(()=>{$('draft').value=$('url').value=name='';scope=order.slice(0,2);scopeChosen=false;invalidate();mode('link')});
+$('draft').oninput=ev=>{let had=!!report,wasExample=demo;if(wasExample)name='样例改稿 · 重新初审';invalidate();if(ev.inputType==='insertFromPaste'){detect();meta()}if(had)$('hint').textContent='正文已改变，旧结论与选项已失效。请重新审查。'};
+$('url').oninput=()=>{if(report)invalidate();$('hint').textContent='';setReadState('支持 Doc、Docx 和知识库文档页')};
+function feishu(s){return linkOnly(s)}
+function getLink(){const u=feishu($('url').value);if(!u)$('hint').textContent='请粘贴一条有效的飞书 docx、doc 或 wiki 文档链接。';return u}
+$('drop').onclick=()=>$('file').click();
+$('file').onchange=()=>{let list=Array.from($('file').files);$('file').value='';if(list.length)accept(list)};
+document.ondragover=e=>{if(!e.dataTransfer.types.includes('Files'))return;e.preventDefault();document.body.classList.add('drag')};
+document.ondragleave=e=>{if(!e.relatedTarget)document.body.classList.remove('drag')};
+document.ondrop=e=>{document.body.classList.remove('drag');if(!e.dataTransfer.files.length)return;e.preventDefault();if(!loading&&!$('work').hidden&&!$('modal').open)accept([...e.dataTransfer.files])};
+const maxChars=160000;
+function validText(s){return s.length>=2&&!s.includes('\u0000')&&/[\p{L}\p{N}]/u.test(s)}
+function accept(files){
+ if(files.length!==1)return toast('请一次审一份文档。');
+ const f=files[0];if(!/\.(pdf|docx|md|markdown|txt)$/i.test(f.name))return toast('支持 DOCX、文字 PDF、MD 和 TXT。请将其他格式转为正文。');
+ if(f.size>15728640||!f.size)return toast('请使用不超过 15 MB 的非空文件。');
+ protect(async()=>{
+  const v=++version;loading=true;$('run').disabled=true;$('hint').textContent='正在本机提取文字…';
+  try{
+   const result=await getContent(f);if(v!==version)return;
+   if(!validText(result.body.trim()))throw Error('没有读到可审查的正文。图片或扫描件请先转成文字。');
+   if(result.body.length>maxChars)throw Error('正文超过 16 万字，请按章节拆分后再审。');
+   $('url').value='';insert(result.body,f.name);$('hint').textContent=result.warn||'';
+  }catch(e){if(v===version)$('hint').textContent=e.message.slice(0,160)||'读取失败，请改用粘贴正文。'}
+  finally{if(v===version){loading=false;$('run').disabled=false}}
+ });
+}
+let formatReady;
+async function getContent(f){
+ if(!formatReady)formatReady=new Promise((ok,fail)=>{
+  const s=document.createElement('script');s.src='reader.js';
+  s.onload=ok;s.onerror=()=>{formatReady=null;fail(Error('解析器加载失败，请刷新页面重试。'))};document.head.append(s);
+ });
+ await formatReady;return window.parse(f)
+}
+$('run').onclick=()=>{
+ if(loading||report?.aiBusy)return;
+ if(!$('linkform').hidden)return startRead();
+ 
+ if(!text()){mode('text');$('hint').textContent='请粘贴需求，或切换到上传文档。';return}
+ if(/^https?:\/\/\S+$/i.test(text())){let url=feishu(text());if(url){$('url').value=url;$('draft').value='';name='';invalidate();mode('link');startRead()}else $('hint').textContent='链接本身无法用于审查，请粘贴正文。';return}
+ if(text().length>maxChars||!validText(text()))return toast('请输入 2 至 16 万字的有效需求正文。');
+ if(report&&Object.values(pending).some(Boolean))return apply();
+ review(false,true)
+};
+function review(refresh=false,invoke=false){
+ if(report?.aiBusy)return;
+ version++;round=round||1;report=evaluateDraft(text(),scope,answers,demo);pending={};
+ if($('url').value&&feishu($('url').value))report.url=feishu($('url').value);
+ apply01(text(),report,answers,report.url||"");addDocSource(report);
+ report.hasImages=fromFeishu?.pictures||0;docGaps(text(),report,answers);tab='patch';
+ if(!trail.length||trail.at(-1)!==report.status)trail.push(report.status);
+ $('idle').hidden=true;$('report').hidden=false;$('save').disabled=$('export').disabled=false;document.querySelector('.workspace').classList.add('reviewing');$('run').querySelector('span').textContent='重新审查';
+ report.aiBusy=!!(invoke&&server);
+ if(report.aiBusy)report.aiInfo='已启动 GPT-6.3 审查。正在准备复盘与代码预审依据，完成后自动提交本稿。';
+ render();focusReport();
+ if(report.aiBusy)return directReview(report,refresh);
+ return auto03(report,refresh)
+}
+function focusReport(){const b=document.querySelector('.output');if(innerWidth<831||b.getBoundingClientRect().top<0)b.scrollIntoView({block:'start',behavior:'smooth'})}
+function apply(){
+ if(report?.aiBusy)return;
+ if(round>=3)return toast('已到第 3 轮。请人工确认并修改正文，保留未决项。');
+ let n=0;for(const q of report.questions)if(pending[q.id]?.trim()){answers[q.id]=pending[q.id].trim();n++}
+ if(!n)return toast('请选择一个结果或填写自己的决定。');round++;review(false,!demo);toast('已记录 '+n+' 项选择，已复审')
+}
+function render(){
+ const r=report, q=r.questions, p=r.patch, n=r.notes, t=r.tests;
+ all('.rail div').forEach((el,i)=>el.className=i===2&&!r.code?.passed?'todo':'done');
+ let tabs=[['patch','文档修改',r.edits.length],['ask','待决',q.length],['notes','核实项',n.filter(x=>!['已决','技术选择','历史对照','产品未决定'].includes(x[0])&&!(x[0]==='代码预审'&&x[1]==='复核')).length],['retro','复盘',r.cases.length],['code','代码预审',''],['tests','验收',t.length]];
+ const extra=(r.extraAsk||[]).filter(s=>!q.some(x=>x.q===s));const numQ=q.length+extra.length;tabs[1][2]=numQ;const previous=r.aiDone?'GPT-6.3 Astra':r.aiBusy?'GPT-6.3 处理中':r.aiError?'仅本机结果':r.checked?'复核回执':r.history?'样例回放':demo?'练习草稿':'本地规则初审';
+ let head=`<div class="banner ${numQ?'alert':r.status==='可提需'?'pass':''}"><div class="row"><h3>文档修改 · ${r.edits.length} 处</h3><span class="tiny">${previous}　·　第 ${round} 轮</span></div><p>${esc(r.docSummary)}</p><span class="tiny">提需结论　${esc(r.status)}　·　${esc(scope.join(' / '))}　·　${numQ} 项待决　·　${t.length} 项待验收</span></div>
+ ${r.aiInfo?'<div role="status" class="notice modelState '+(r.aiError?'failed':r.aiBusy?'busy':'complete')+'">'+esc(r.aiInfo)+'</div>':''}<div class="statusRow"><button id="matched" data-tab="retro">相关复盘 · ${r.cases.length} 项</button><button data-tab="code" class="codeState" id="codeState">正在预审代码…</button></div><div class="source" role="status" hidden id="current03"></div><div class="tabs">${tabs.map(([k,label,num])=>`<button data-tab="${k}" class="${k===tab?'active':''}">${label} ${num}</button>`).join('')}</div>`;
+ let body='';
+ if(tab==='ask'){
+   if(extra.length)body+=extra.map(s=>'<div class="item"><div class="label">深审待决 · 请修改原文后再审</div>'+esc(s)+'</div>').join('');if(!numQ)body='<div class="notice">本次范围内暂无新增产品选择。未核实的内容请看「核实项」。</div>';
+   else if(round>=3)body='<div class="notice">已到第 3 轮，未决问题转人工确认，不自动选定。请将决定补进原文后重新审查。</div>';
+   body+=q.map((item,i)=>`<div class="item"><div class="label">${item.rule}　产品未决定</div><h4>${i+1}. ${esc(item.q)}</h4><p>${esc(item.why)}</p><div class="source">${esc(item.source)}</div>
+    ${item.opts.map(([title,s],j)=>`<label class="opt"><input type="radio" name="${item.id}" data-opt="${j}" ${round>=3?'disabled':''} ${pending[item.id]===s?'checked':''}><span>${esc(title)}<small>${esc(s)}</small></span></label>`).join('')}
+    ${round<3?`<input class="custom" data-custom="${item.id}" maxlength="600" placeholder="或填写自己的明确决定" value="${esc(item.opts.some(o=>o[1]===pending[item.id])?'':pending[item.id]||'')}">`:''}</div>`).join('');
+   if(q.length&&round<3)body+='<button class="primary next" id="apply">确认已选项并复审 '+icon('arrow')+'</button>';
+   body+=r.selected.map(([question,a])=>`<div class="item"><div class="label">本次已选</div><b>${esc(question)}</b><p>${esc(a)}</p></div>`).join('');
+ }else if(tab==='patch'){
+   body=editsPanel(r)
+ }else if(tab==='retro'){body=retroView(r)
+ }else if(tab==='code'){body=codeView(r)
+ }else if(tab==='notes'){
+  body=n.map(([type,code,s,source])=>`<div class="item"><div class="label">${esc(code)}　${esc(type)}</div><div>${esc(s)}</div>${source?`<div class="source">${esc(source)}</div>`:''}</div>`).join('');
+  body+='<div class="source">仅按现有资料判断。缺本人原话时不代他人表态，技术选择不单独阻断提需。</div>';
+ }else{
+  body='<div class="notice">以下均为待执行用例。各端分别记录构建、实际结果和截图，未实测不标通过。</div>'+t.map(([e,a,b],i)=>`<div class="item"><div class="label">${('0'+(i+1)).slice(-2)}　${esc(e)}</div><div>${esc(a)}</div><p>${esc(b)}</p></div>`).join('');
+ }
+ $('report').innerHTML=head+body+`<div id="bottom"><button class="ghost green" id="nextTab">${tab==='tests'?'复制验收清单':'查看'+(tab==='ask'?'文档修改':tab==='patch'?(numQ?'待决问题':'核实项'):'验收清单')} ${icon(tab==='tests'?'paste':'arrow')}</button><button class="ghost" id="fullEvidence">导出完整依据</button><button class="ghost" id="proof">${icon('shield')}补充预审证据</button></div>`;
+ if($('fullEvidence'))$('fullEvidence').onclick=()=>download('需求审查依据.md',markdown());
+ if($('apply'))$('apply').onclick=apply;
+ editButtons(r);
+ $('nextTab').onclick=()=>{if(tab==='tests')copy(testText());else{tab=tab==='ask'?'patch':tab==='patch'?(numQ?'ask':'notes'):'tests';render();focusReport()}};
+ $('proof').onclick=evidenceDialog;stageLabel();if($('retryCode'))$('retryCode').onclick=()=>{if(Object.values(pending).some(Boolean))return toast('先确认本轮选择，再重新预审。');review(true);tab='code';render()};
+ all('[data-opt]').forEach(b=>b.onchange=()=>{pending[b.name]=q.find(x=>x.id===b.name).opts[+b.dataset.opt][1];document.querySelector('[data-custom="'+b.name+'"]').value=''});
+ all('[data-custom]').forEach(b=>b.oninput=()=>{pending[b.dataset.custom]=b.value;all('[name="'+b.dataset.custom+'"]').forEach(x=>x.checked=false)})
+}
+function testText(r=report){return r.tests.map(([e,a,b],i)=>`- [ ] ${i+1}. **${e}**　${a} ${b}`).join('\n')}
+function markdown(){return formatReport(report,round,trail)}
+function formatReport(r,round,trail){
+ const scope=r.scope;
+ if(!r.edits)docGaps(text()||r.title,r);
+ return [`# ${r.title} · ${r.status}`,'审查范围　'+scope.join(' / ')+'　·　第 '+round+' 轮　·　'+(r.aiDone?'GPT-6.3 Astra':r.history?'样例回放':r.checked?'本机预审回执':'本地规则初审'),'结论变化　'+trail.join(' → '),r.summary,'依据　'+r.source+(r.url?' '+r.url:''),
+ editsMarkdown(r),
+ '## 产品选择',r.questions.map(q=>'- '+q.q+' '+q.why+'\n  '+q.opts.map(o=>'  - '+o[1]).join('\n')+'\n  '+q.source).join('\n')||(r.extraAsk||[]).join('\n')||'本轮未识别新增选择。',r.selected.map(o=>'- 已选　'+o.join('　')).join('\n'),
+ '## 核实项和依据',r.notes.map(([k,c,s,l])=>'- '+[c,k,s,l].filter(Boolean).join('　')).join('\n'),
+ '## 逐入口验收 · 待执行',testText(r),codeExport(r),'本报告仅用于提需评审，不代表已上线、实测通过或已获得外部操作授权。'].filter(Boolean).join('\n\n')
+}
+async function copy(s){
+ try{await navigator.clipboard.writeText(s);if($('modal').open)$('modal').close();toast('已复制到剪贴板')}
+ catch{modal('请手动复制','<textarea id="manual" readonly></textarea>');$('manual').value=s;$('manual').select()}
+}
+function download(name,s){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'text/markdown;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+$('export').onclick=()=>download('文档修改-'+report.title.replace(/[\\/:*?"<>|\s]+/g,'-').slice(0,40)+'.md',editsMarkdown(report));
+function data(){return {t:text(),scope,answers}}
+async function fingerprint(){let bytes=new TextEncoder().encode(JSON.stringify(data()));return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('')}
+function evidenceDialog(){
+ if(report?.code?.busy)return toast('正在自动运行代码预审，请稍候。');
+ if(!server)return setup();
+ if(Object.values(pending).some(Boolean))return toast('先确认已选项，确保读取同一份决定。');
+ if(report.history||demo)return modal('样例不可放行','<p>这是练习或历史材料。导入本次需求后，再核对原文及当前发布证据。</p>');
+ readReview(null);
+}
+function manualImport(reason){
+ modal('核验代码证据','<p>本次文档审查已完成。代码证据只影响最终放行，不影响查看补充稿与验收步骤。</p><p>当前核验说明　'+esc(reason)+'。若已有同批证据，可选择 review.json 和同批 inspect、sync、releases、evidence 四份 JSON 文件。</p><button id="echoose" class="soft">手动选择证据</button>');
+ $('echoose').onclick=()=>$('evidence').click()
+}
+$('evidence').onchange=async()=>{
+ const files=[...$('evidence').files];$('evidence').value='';if(files.length)await readReview(files)
+};
+async function readReview(files){
+ if(!server)return setup();
+ const id=version;
+ try{
+   if(files&&(files.length>5||files.reduce((s,f)=>s+f.size,0)>12000000))throw Error('请仅选回执和四份同批 JSON，总计不超过 12 MB。');
+   let pack={};for(let f of files||[]){if(!/^(review|evidence|inspect|releases|sync)\.json$/.test(f.name)||pack[f.name])throw Error('文件名重复或不在核验范围。');pack[f.name]=await f.text()}
+   const response=await fetch(files?'/check':'/receipt',{method:'POST',headers:{'Content-Type':'application/json','X-Desk-Review':'1'},body:JSON.stringify({pack,scope,hash:await fingerprint()})});
+   const result=await response.json();if(id!==version)return;
+   if(!response.ok)throw Error(result.error||'证据不可用');
+   const r=report;const left=mergeReceipt(result,r);
+   tab='patch';$('modal').close();render();focusReport()
+ }catch(e){if(id===version)manualImport(e.message==='Failed to fetch'?'本机服务未运行，请双击start.command。':e.message)}
+};
+function mergeReceipt(result,r){
+   const record=result.record;
+   const local=r.questions.map(q=>q.q);
+   const left=[...new Set([...(record['产品阻断']||[]),...local])];
+   r.extraAsk=record['产品阻断'];r.checked=true;
+   r.status=left.length?'需补决策':result.status;
+   if(r.status==='可提需'&&(r.code?.busy&&!r.code.finished||!r.code?.rows?.length||r.code?.error||r.code.rows.some(b=>b.selected!==false&&(!b.remote||!b.safe||b.scanError)))){
+    r.status='待核实';result.notes.push('本轮仓库来源或远端引用未完成核对，不能只凭历史回执放行。')
+   }
+   if(r.code)r.code.passed=r.status==='可提需';
+   r.summary=r.status==='可提需'?'同批证据和逐入口记录通过结构核验，适用范围以审查回执为准。':left.length?'仍有未决问题，请补充明确决定后复审。':'回执仍缺必要证据，请查看核实项。';
+   r.source='本机复核回执 · '+record['审查依据'];
+   if(record['补充稿']?.length){r.notes.push(...record['补充稿'].map(s=>['回执原建议','原文待比对',s]))}
+   if(record['验收步骤']?.length)r.tests=record['验收步骤'];
+   r.notes=[...r.notes.filter(n=>n[1]!=='复核'&&n[1]!=='R09'),...left.map(s=>['产品未决定','复核',s]),...result.notes.map(s=>['待核实','复核',s]),...record['已决'].map(s=>['已决','复核',s]),['代码预审','复核',r.summary]];
+   docGaps(text(),r,answers,r.suggestions||[]);
+   if(trail.at(-1)!==r.status)trail.push(r.status);return left;
+}
+function saved(){try{return JSON.parse(localStorage.getItem(key)||'[]')}catch{return []}}
+function persist(list){try{localStorage.setItem(key,JSON.stringify(list));return true}catch{toast('浏览器存储不可用或已满，请导出报告。');return false}}
+$('save').onclick=()=>{
+ const list=saved();if(list.length>=30)return toast('已保存 30 份，请先移除不再需要的记录。');
+ list.unshift({...data(),name,round,trail,demo:demo?.key,url:$('url').value,stamp:new Date().toLocaleString('zh-CN',{hour12:false}),title:report.title,status:report.status,markdown:markdown()});
+ if(persist(list))toast('已将正文和报告保存在当前浏览器')
+};
+function records(){
+ let list=saved();
+ $('history').innerHTML='<div class="intro"><div><h1>审查记录</h1><p>仅显示你在当前浏览器主动保存的记录，包含原文和报告。最多 30 份。</p></div><button data-nav="work" class="outline">返回工作台</button></div><div class="panel">'+(list.map((x,i)=>`<div class="item"><div><b>${esc(x.title)}</b><p>${esc(x.stamp)}　·　${esc(x.scope.join(' / '))}　·　${esc(x.status)}</p></div><div class="actions"><button data-open="${i}" class="soft">载入复审</button><button data-read="${i}" class="ghost">原报告</button><button class="ghost" data-del="${i}">移除</button></div></div>`).join('')||'<div class="empty"><h3>暂无保存的审查</h3><p>审完后点「保存记录」，即可在这里复审和查看当时的报告。</p></div>')+'</div>';
+ all('[data-open]').forEach(b=>b.onclick=()=>protect(()=>{let x=list[+b.dataset.open];navigate('work');$('url').value=x.url||'';insert(x.t,x.name,demos.find(d=>d.key===x.demo));scope=x.scope;round=x.round;answers=x.answers;trail=x.trail;meta();review();toast(server?'已载入，点击重新审查可调用 GPT-6.3。':'已载入保存的原文和选项。')}));
+ all('[data-read]').forEach(b=>b.onclick=()=>{const x=list[+b.dataset.read];modal('保存时的报告','<div class="copytext">'+esc(x.markdown)+'</div><button class="soft" id="dl">导出原报告</button>');$('dl').onclick=()=>download('历史审查.md',x.markdown)});
+ all('[data-del]').forEach(b=>b.onclick=()=>{modal('移除本机记录？','<p>仅移除这份浏览器记录，不影响原文件。</p><button class="outline" id="del">确认移除</button>');$('del').onclick=()=>{list.splice(+b.dataset.del,1);persist(list);$('modal').close();records()}})
+}
+$('rules').innerHTML='<div class="intro"><div><h1>审查规则库</h1><p>从产品、设计、研发和测试四个视角检查。按场景检查，历史案例不替代当前决定。</p></div><button data-nav="work" class="outline">返回工作台</button></div><div class="panel"><h2>如何判断能否提需</h2><p style="margin-top:8px">产品行为未定，先补决策。行为明确但仍缺资料或同批代码证据，标待核实。逐端发布和入口证据完整且无阻断，才可提需。已决定的旧稿差异直接给改稿，只有同版本复现并排除配置等因素才能判实现漏做。纯技术选型交给研发。</p></div><div class="notice">本地初审根据文字与场景提示风险。人物原话、版本生效、真实实现和外部证据需深审核实。最多三轮，剩余问题由人决定。</div><div class="cards">'+rules.map(([k,w,s],i)=>`<article class="panel"><span class="tag">R${String(i+1).padStart(2,'0')}　·　${w}</span><h2>${k}</h2><p>${s}</p></article>`).join('')+'</div>';
+$('examples').innerHTML=demos.map(d=>`<button data-demo="${d.key}"><span class="tile ${d.color}">${icon(d.icon)}</span><span><b>${d.name}</b><small>${d.label}</small></span>${icon('right')}</button>`).join('');
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.nav)navigate(d.nav);
+ if(d.mode){if(d.mode==='file'&&text())$('file').click();else if(d.mode==='link'&&text()){protect(()=>{$('draft').value=name='';$('url').value='';invalidate();mode('link')})}else mode(d.mode)}
+ if(d.p){scopeChosen=true;if(scope.includes(d.p)&&scope.length===1)return toast('至少选择一个受影响的端。');scope=order.filter(x=>x===d.p?!scope.includes(x):scope.includes(x));let old=!!report,origin=fromFeishu;invalidate();if(origin){fromFeishu=origin;$('refreshDoc').hidden=false}if(!$('linkform').hidden)mode('link');if(old)$('hint').textContent='涉及端已变更，重新审查后生成本次结果。'}
+ if(d.tab){tab=d.tab;render()}
+ if(d.demo){const ex=demos.find(x=>x.key===d.demo);const open=()=>{$('url').value='';insert(ex.text,ex.patch?'历史节选 · '+ex.name:'可编辑练习 · '+ex.name,ex);review();if(innerWidth>=831)window.scrollTo(0,0)};if(demo&&text()===demo.text&&!Object.keys(answers).length&&!Object.keys(pending).length)open();else protect(open)}
+});
+
+;
+let transfer=null,fromFeishu=null,scopeChosen=false;
+function linkOnly(s){
+ const links=String(s||'').match(/https:\/\/(?:[a-zA-Z0-9-]+\.)*feishu\.cn\/(?:docx|doc|wiki)\/[A-Za-z0-9_-]{6,100}(?=[\s?#/，。；）】]|$)/ig);
+ if(!links||links.length!==1)return '';
+ return links[0];
+}
+function setReading(active){
+ $('run').disabled=active;$('cancelRead').hidden=!active;$('url').disabled=active;
+ all('[data-mode],[data-p], [data-demo]').forEach(el=>el.disabled=active);
+ $('run').querySelector('span').textContent=active?'正在通过飞书阅读器读取…':'读取并审查';
+}
+function stopReading(){
+ if(transfer){transfer.abort();transfer=null;loading=false;setReading(false);version++}
+}
+$('cancelRead').onclick=()=>{stopReading();$('hint').textContent='已停止读取，没有生成报告。'};
+$('url').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();startRead()}};
+$('url').addEventListener('paste',e=>{const url=linkOnly(e.clipboardData?.getData('text')||'');if(url){e.preventDefault();$('url').value=url;$('hint').textContent=''}});
+$('go').onclick=()=>{const url=getLink();if(url)window.open(url,'_blank','noopener,noreferrer')};
+function setReadState(s){$('readState').textContent=s}
+async function startRead(){
+ if(loading||transfer||report?.aiBusy)return;
+ const link=getLink();if(!link)return;
+ if(!server){window.open('http://127.0.0.1:18762/#read='+encodeURIComponent(link),'_blank','noopener,noreferrer');$('hint').textContent='已尝试打开本机版。请在本机页点「读取并审查」。若未启动，点上方「如何启动」。';return}
+ $('url').value=link;invalidate();let v=version;loading=true;transfer=new AbortController();setReading(true);
+ setReadState('正在打开飞书浏览器…');
+ try{
+  const resp=await fetch('/feishu',{method:'POST',signal:transfer.signal,headers:{'Content-Type':'application/json','X-Desk-Review':'1'},body:JSON.stringify({url:link})});
+  if(!resp.ok)throw Error((await resp.json()).error||'请重新启动本机工作台。');
+  const stream=resp.body.getReader(),decode=new TextDecoder();let buffer='',got=null;
+  while(!got){
+   const {done,value}=await stream.read();if(done)break;
+   if(version!==v)return;
+   buffer+=decode.decode(value,{stream:true});
+   const rows=buffer.split('\n');buffer=rows.pop();
+   for(const row of rows){
+    if(!row)continue;const event=JSON.parse(row);
+    if(event.kind==='error')throw Error(event.message);
+    if(event.kind==='login')setReadState('请在飞书阅读器登录，登录后自动继续。');
+    if(event.kind==='progress')setReadState('读取正文中　'+event.percent+'% · 已整理 '+event.lines+' 段');
+    if(event.kind==='ready')got=event
+   }
+  }
+  if(v!==version)return;
+  if(!got||!validText(got.body)||!got.lines||!got.title)throw Error('没有读到可审查的正文。请检查文档权限。');
+  const raw=got.body.trim().startsWith(got.title+'\n')?got.body.trim():got.title+'\n'+got.body;
+  if(raw.length>maxChars)throw Error('文档超过 16 万字，请按章节拆分。');
+  const picked=scope.slice(),manual=scopeChosen;
+  transfer=null;loading=false;setReading(false);
+  insert(raw,'飞书 · '+got.title);if(manual){scope=picked;meta()}
+  fromFeishu={link,lines:got.lines,pictures:got.pictures,ts:new Date().toLocaleString('zh-CN',{hour12:false})};
+  $('hint').textContent='飞书正文已读取 · '+got.lines+' 段'+(got.pictures?' · '+got.pictures+' 个图片或嵌入内容请对照原文':'');
+  $('refreshDoc').hidden=false;
+  review(false,true);toast('已读取飞书原文，正在审查')
+ }catch(e){
+  if(v!==version)return;
+  setReadState('本次未生成报告');
+  $('hint').textContent=e.message==='Failed to fetch'?'本机阅读服务未启动。请双击「start.command」。':e.message;
+ }finally{
+  if(v===version){loading=false;transfer=null;setReading(false)}
+ }
+}
+$('refreshDoc').onclick=()=>protect(()=>{const link=$('url').value;$('draft').value='';name='';invalidate();$('url').value=link;mode('link');startRead()});
+function addDocSource(r){
+ if(!fromFeishu)return;
+ r.source='飞书浏览器于 '+fromFeishu.ts+' 读取正文 '+fromFeishu.lines+' 段。段号按提取后的非空正文计算。当前结论仅依据已读材料。';
+ if(fromFeishu.pictures)r.notes.unshift(['设计核实','R01',fromFeishu.pictures+' 个图片或嵌入内容未做图像识别。请对照原型和可见文字，核实按钮、弹层及返回状态。']);
+ r.url=fromFeishu.link;
+}
+
+;
+
+function enterWorkbench(){
+ mode('link');
+ meta();
+ if(!server){
+  $('connection').hidden=false;
+  $('setup').onclick=setup;
+  $('localEntry').onclick=e=>{e.preventDefault();window.open('http://127.0.0.1:18762/','_blank','noopener,noreferrer')};
+  document.querySelector('#linkform p').textContent='飞书链接仅在本机完整版读取。也可点「查看原文」，再将正文粘贴到这里做浏览器初审。';
+  document.querySelector('#idle p').innerHTML='核对通用场景，按段给出修改原因和可粘贴的写法。<br>本机完整版可调用 GPT-6.3 和预审代码。';
+  setReadState('请先启动本机工作台，再读取链接');
+  document.addEventListener('click',e=>{if(e.target.closest('#setupCode'))setup()});
+ }else{
+  document.querySelector('.secure').innerHTML=icon('lock')+'本机运行';
+  document.querySelector('.privacy').textContent='GPT-6.3 Astra · 点击审查即通过 Codex 将正文、已选项和审查摘要发送给 OpenAI，使用当前账号额度。';
+  if(location.hash.startsWith('#read=')){
+   try{$('url').value=linkOnly(decodeURIComponent(location.hash.slice(6)))}catch{}
+   history.replaceState(null,'',location.pathname)
+  }
+ }
+}
+$('help').onclick=()=>{modal('使用需求门禁',`<p>粘贴正文、拖入文档，或用本机版读取飞书原文。确认涉及端后，点左侧审查。</p><p>先打开「文档修改」核对原句、缺失原因和建议写法。「待决」只保留需要你确定的行为。选好后可复审，最多三轮。缺少依据的部分留在「核实项」和「代码预审」。</p><p>「保存记录」将正文与报告保存在当前浏览器。导出修改稿可保留 Markdown 文件，工作台不会回写原文。</p>${server?'<p>本人登录的 Codex 负责 GPT-6.3 审查。如调用失败，页面会明确标注仅本机结果。样例、切换选项卡和查看历史不调用模型。</p>':'<button class="soft" id="how">如何启用 GPT-6.3 和飞书</button>'}`);if($('how'))$('how').onclick=setup};
+enterWorkbench();
+
