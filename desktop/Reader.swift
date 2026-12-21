@@ -30,11 +30,13 @@ func token(_ url:URL)->String? {
     var window:NSWindow!
     var status=NSTextField(labelWithString:"正在打开所选文档…")
     var launched=Date(), lastSeen=Date()
+    var restarts=0
     var login=false, counted=0, started=false, isDone=false
     init(_ url:URL,_ js:String){requestURL=url;readerJS=js;super.init()}
     func applicationDidFinishLaunching(_ notification:Notification) {
         let config=WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically=false
+        if #available(macOS 14.0, *) {config.preferences.inactiveSchedulingPolicy = .none}
         config.websiteDataStore = .default()
         browser=WKWebView(frame:.zero,configuration:config)
         browser.navigationDelegate=self
@@ -111,12 +113,25 @@ func token(_ url:URL)->String? {
             case "login": self.showLogin();return
             case "denied": fail("当前飞书账号无权查看、链接失效或文档已删除。本次不审查。")
             case "unsupported": fail("暂只支持飞书文档和知识库中的文档页，无法审查表格或多维表格。")
-            case "incomplete": fail("长文未能读到末尾，已停止审查。请重试。")
+            case "incomplete":
+                if self.restarts==0 && Date().timeIntervalSince(self.launched)<147 {
+                    self.restarts+=1
+                    self.lastSeen=Date()
+                    self.status.stringValue="章节尚未核齐，正在重新加载。请保持阅读器可见。"
+                    send(["kind":"progress","lines":0,"percent":0,"retry":true])
+                    self.browser.reloadFromOrigin()
+                    self.next(1.3)
+                    return
+                }
+                fail("本次未能核齐目录、正文或文末，已停止审查。请保持阅读器可见后重试，或上传完整文档。")
             case "oversize": fail("正文或段落过多，请按章节拆分后再审。")
             case "progress":
                 self.login=false;self.lastSeen=Date()
                 let num=msg["lines"] as? Int ?? 0
-                self.status.stringValue="只读核对正文 · 已整理 \(num) 段，读完自动回到工作台。关闭可取消。"
+                let expected=msg["expected"] as? Int ?? 0
+                let headings=msg["headings"] as? Int ?? 0
+                let part=expected>0 ? " · 标题 \(headings)/\(expected)" : ""
+                self.status.stringValue="已整理 \(num) 段\(part) · 正在核对全文，请保持阅读器可见。关闭可取消。"
                 send(msg)
             case "ready":
                 self.isDone=true;self.window.orderOut(nil);send(msg);exit(0)

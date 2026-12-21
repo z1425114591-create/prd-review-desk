@@ -41,6 +41,89 @@ function inspect(raw,scope){
 }
 
 ;
+'use strict';
+// Assess the current draft only. Never infer release, policy or permission from an older implementation.
+function missingReferences(raw){
+ const rows=raw.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ const refs=new Set(),present=new Set();
+ for(const x of rows){
+   const head=x.match(/^(?:#{1,6}\s*)?(?:第\s*)?(\d+(?:\.\d+)*)(?:[、.．]\s*|\s+|章)/);
+   if(head)present.add(head[1]);
+   if(/外部|另见文档|其他文档|其他需求|参见附件|上一版|旧版文档/.test(x))continue;
+   for(const m of x.matchAll(/(?:详见|参见|见)\s*(?:本稿|本文|下文)?(?:第\s*)?(\d+(?:\.\d+){1,3})(?=节|的|[、，。；]|$)|第\s*(\d+)\s*章(?:为准|所述|说明|详述|执行|规定|中)/g))refs.add(m[1]||m[2])
+ }
+ return [...refs].filter(key=>![...present].some(x=>x===key||x.startsWith(key+'.')))
+}
+function outstandingRows(raw){
+ const rows=(typeof lineMap==='function'?lineMap:require('./gaps.js').lineMap)(raw),out=[];let active=false;
+ for(const row of rows){
+  const x=row.quote;
+  if(/^(?:#{1,6}\s*|[一二三四五六七八九十0-9.、 ]+)?(?:待确认(?:事项|项|问题)|未决问题|待决事项|待对齐事项)[：:]?\s*$/.test(x)){active=true;continue}
+  if(active&&/^(?:#{1,4}\s|\d+[.、]\s|[一二三四五六七八九十]+、)/.test(x))active=false;
+  if(/^(?:旧版留档|旧版方案|旧版原型|留档说明|历史参考|历史方案|已解决|已确认|已废弃|已决定|不再需要确认|历史记录|已结论|无待确认|已关闭)/.test(x))continue;
+  if(active&&x.length>=4&&!/^https?:|^[-—\s]+$/.test(x)&&x!==rows[0].quote ||
+    /(?:待确认|待核对|仍需确认|待联调|待产品决定|有待确认|暂未明确)/.test(x)&&!/(?:无需|不用|已经|已完成)确认/.test(x))out.push({...row,section:active});
+ }
+ const named=out.filter(x=>x.section);
+ return named.length?named:out
+}
+function reviewCandidates(r,rows,suggestions){
+ const lineOK=x=>Number.isInteger(x?.n)&&typeof x.quote==='string'&&x.quote.trim().length>=3&&rows[x.n-1]?.quote.includes(x.quote);
+ const kept=[],removed=[...(r.sourceExcluded||[])],seen=new Set();
+ const ready=r.reconciliation;
+ const localIndex=new Map((ready?.candidates||[]).map((x,i)=>[x,i+1]));
+ const clean=s=>String(s||'').toLowerCase().replace(/[\s\p{S}\p{P}]/gu,'');
+ const full=clean(rows.map(e=>e.quote).join('\n'));
+ for(const x of suggestions){
+  let why='',cite;
+  const key=clean(x.body);
+  // A near-identical suggestion with a different title must not be repeated in another paragraph.
+  if(x.tag==='模型建议'&&key.length>=10&&kept.some(prev=>{
+   const a=clean(prev.body);
+   return a.length>=10&&(a.includes(key)||key.includes(a)&&a.length/key.length>0.88)
+  }))why='重复建议';
+  const id=localIndex.get(x.title),choice=['已选择','待选择'].includes(x.tag);
+  if(!choice&&x.tag==='已有依据'&&!r.history)x.tag='复盘建议';
+  if(!choice&&ready&&id&&x.tag!=='模型建议'){
+   const check=ready.checks.find(c=>c.index===id);
+   if(!lineOK(check))why='缺少可定位的复核证据';
+   else{
+    cite=check;
+    if(check.status!=='未覆盖')why=check.status;
+    else x.basis+=' · 对照第 '+check.n+' 段「'+check.quote+'」。'+check.reason
+   }
+  }
+  if(!choice&&!why&&(seen.has(key)||full.includes(key)))why='原文已覆盖或建议重复';
+  if(!choice&&!why&&x.tag==='模型建议'){
+    const z=r.suggestions?.find(e=>e.n===x.n&&e.title===x.title);
+    if(ready&&(!lineOK(z)||!z.delta||!Array.isArray(z.related)||!z.related.every(lineOK)))why='缺少可定位的复核证据';
+    if(z?.delta)x.delta=z.delta;
+    if(z?.related?.length)x.basis+=' · 另见 '+z.related.map(y=>'第 '+y.n+' 段「'+y.quote+'」').join('、')
+  }
+  if(why){removed.push({title:x.title,why,cite,model:x.tag==='模型建议'});continue}
+  seen.add(key);kept.push(x)
+ }
+ r.excluded=removed;
+ suggestions.splice(0,suggestions.length,...kept)
+}
+function coverageLine(r){
+ const origin=r.coverage?(r.coverage.expected?'目录与正文标题 '+r.coverage.matched+'/'+r.coverage.expected:'已滚动到文末，未取得目录')+(r.coverage.last?' · 最后标题「'+r.coverage.last+'」':''):r.url?'未验证链接全文，仅按当前文字审查':'仅按本次输入的文字审查';
+ return origin+' · '+(r.paragraphs||0)+' 个非空段落（含标题）'+(r.hasImages?' · '+r.hasImages+' 处图片或嵌入内容未读图':'')
+}
+function auditExcerpt(r){
+ const lines=[coverageLine(r)];
+ if(r.aiReceipt){
+  const a=r.aiReceipt;
+  lines.push('模型请求 '+a.request+' · '+a.model+' · '+a.time+' · 输入 '+a.paragraphs+' 段，复核本机候选 '+r.reconciliation.checks.length+'/'+a.candidates+' 条。此编号由本机生成。')
+ }
+ if(r.excluded?.length)lines.push('未计入修改稿的候选',...r.excluded.map(e=>e.title+' · '+e.why+(e.cite?' · 第 '+e.cite.n+' 段「'+e.cite.quote+'」 '+e.cite.reason:'')));
+ if(r.pendingSource?.length)lines.push('原稿列出的待确认内容',...r.pendingSource.map(x=>'第 '+x.n+' 段　'+x.quote));
+ return lines.join('\n')
+}
+if(typeof module!=='undefined')module.exports={missingReferences,outstandingRows,reviewCandidates,coverageLine,auditExcerpt};
+
+
+;
 const rules=[
  ['版本与范围','产品','先对齐人群、迭代与生效稿。文件较新不代表已经定稿。'],
  ['入口覆盖','产品 / 设计','拆开谁看得到、谁能改、改动影响谁，并检查复用面板和排除入口。'],
@@ -121,8 +204,8 @@ function evaluateDraft(text,scope,answers={},example=null){
   else note('缺证据','R02','未定位到设置保留范围。请核会话、设备、账号与下一次操作的生效边界。',/开关|设置项|偏好/);
   test('设置入口','切换后返回，再重启、换号。',answers.save||'核对选择在哪些入口保留，未决时记录差异。');
  }
- if(match(/授权|权限|相机|麦克风|定位|日历/)&&!lib&&!match(/拒绝|无权限|未授权|关闭权限|权限不足|撤销|撤权/)){
-  note('研发核实','R06','核首次未授权、明确拒绝、授权后再撤回三个分支，记录哪些功能仍能使用。',/授权|权限|相机|麦克风|定位|日历/);
+ if(match(/授权|权限|相机|麦克风|地理定位|定位服务|位置访问|获取位置|日历/)&&!lib&&!match(/拒绝|无权限|未授权|关闭权限|权限不足|撤销|撤权/)){
+  note('研发核实','R06','核首次未授权、明确拒绝、授权后再撤回三个分支，记录哪些功能仍能使用。',/授权|权限|相机|麦克风|地理定位|定位服务|位置访问|获取位置|日历/);
   test('权限入口','分别拒绝和撤回权限后进入目标页。','不越权读取，记录可继续操作的范围及恢复入口。');
  }
  const deletion=/(?:删除|移除|清空)(?!(?:了|本地|的|所有|已有|旧|本机|全部|应用|客户端|页面|当前|历史|用户|对话|相关|对应|\s){0,5}(?:缓存|进度|状态|动画|提示|高亮|焦点|输入框|图标|占位|标记|搜索词|搜索框|加载态|选中态|选择态|入口|气泡|弹窗|面板|按钮|文案))/;
@@ -223,6 +306,8 @@ function docGaps(raw,r,answers={},model=[]){
   add(z.title,z.n,z.why,z.body,'GPT-6.3 Astra · '+z.basis,'模型建议',z.op)
  }
  suggestions.sort((a,b)=>['待选择','已选择','已有依据'].indexOf(b.tag)<0&&['待选择','已选择','已有依据'].includes(a.tag)?-1:['待选择','已选择','已有依据'].includes(b.tag)&&!['待选择','已选择','已有依据'].includes(a.tag)?1:a.n-b.n);
+ const audit=typeof reviewCandidates==='function'?reviewCandidates:require('./review-guard.js').reviewCandidates;
+ audit(r,rows,suggestions);
  r.edits=suggestions;
  r.patch=suggestions.filter(x=>x.tag!=='待选择').map(x=>x.body);
  r.quoted=false;
@@ -233,7 +318,7 @@ function overview(r,rows){
  const items=r.edits,questions=items.filter(x=>x.tag==='待选择').length;
  const ready=items.filter(x=>['已有依据','已选择'].includes(x.tag)).length;
  const n=items.length-ready-questions;
- const count=[ready&&ready+' 处有明确依据',questions&&questions+' 处待你决定',n&&n+' 处建议待确认'].filter(Boolean).join('，');
+ const count=[ready&&ready+' 处已有选择或回放依据',questions&&questions+' 处待你决定',n&&n+' 处建议待确认'].filter(Boolean).join('，');
  if(!items.length)return rows.length<3?'现有正文较短，暂未定位到可直接修改的条款。可用完整稿复审。':'在已读正文和适用规则内，暂未发现有依据的补写或改写项。';
  const labels=items.slice(0,2).map(x=>'「'+x.title.replace(/[？。]$/,'')+'」').join('、');
  const gap=items.some(x=>/失败|重复|撤回/.test(x.title))?'重点检查中断和恢复后的用户体验。':'优先看'+labels+'。';
@@ -251,23 +336,23 @@ function quoteGap(e){
 }
 function editsMarkdown(r){
  const rows=r.edits||[];
- return ['# '+r.title+' · 文档修改清单',r.docSummary,r.aiInfo||'本机规则检查','依据为已读正文。建议稿和备选项需确认，未写回原文。'+(r.hasImages?' 图片或嵌入内容需另行核对。':''),
- ...rows.map((e,i)=>['## '+(i+1)+'. '+e.title+' · '+e.op+' · '+kindLabel(e),e.where+'　·　第 '+e.n+' 段','> '+quoteGap(e),'**修改原因**　'+e.why,'**'+(e.op==='补写'?'建议补入':'建议替换')+'**　'+editCopy(e),'**依据**　'+e.basis].join('\n\n'))].filter(Boolean).join('\n\n')
+ return ['# '+r.title+' · 文档修改清单',r.docSummary,r.aiInfo||'本机规则检查',auditExcerpt(r),r.source||'',r.status?'提需结论　'+r.status:'','依据为已读正文。建议稿和备选项需确认，未写回原文。'+(r.hasImages?' 图片或嵌入内容需另行核对。':''),
+ ...rows.map((e,i)=>['## '+(i+1)+'. '+e.title+' · '+e.op+' · '+kindLabel(e),e.where+'　·　第 '+e.n+' 段','> '+quoteGap(e),'**修改原因**　'+e.why+(e.delta?'\n\n**与原文的差异**　'+e.delta:''),'**'+(e.op==='补写'?'建议补入':'建议替换')+'**　'+editCopy(e),'**依据**　'+e.basis].join('\n\n'))].filter(Boolean).join('\n\n')
 }
 function grade(e){return ['已选择','已有依据'].includes(e.tag)?'confirmed':e.tag==='待选择'?'decide':'recommend'}
 function modelPayload(r){
  const clip=s=>String(s).replace(/https?:\/\/[^\s<>]+/gi,'[链接]').replace(/\b[a-f0-9]{40,64}\b/ig,'[提交]').replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/ig,'[邮箱]');
- return {正文:lineMap(text()).map(e=>clip(e.quote)),范围:[...r.scope],本次选择:r.selected.map(s=>s.map(clip)),匹配复盘:r.cases.slice(0,9).map(x=>clip(x.id+' '+x.check)),预审提示:(r.code?.risks||[]).map(clip),已有修改建议:r.edits.filter(e=>e.tag!=='模型建议').map(e=>clip(e.title+' '+e.body))}
+ return {正文:lineMap(text()).map(e=>clip(e.quote)),范围:[...r.scope],本次选择:r.selected.map(s=>s.map(clip)),匹配复盘:r.cases.slice(0,9).map(x=>clip(x.id+' '+x.check)),预审提示:(r.code?.risks||[]).map(clip),已有修改建议:r.edits.filter(e=>!['模型建议','已选择','待选择'].includes(e.tag)).map(e=>clip(e.title+' '+e.body))}
 }
 function editsPanel(r){
  const list=r.edits;
- const intro=`<div class="editTools"><b>按原文修改</b>
+ const intro=`<details class="reviewProof"><summary>${esc(coverageLine(r))} · 查看核对记录</summary><div class="copytext">${esc(auditExcerpt(r))}</div></details><div class="editTools"><b>按原文修改</b>
  <div class="actions">${list.length?'<button class="ghost green" id="allEdits">复制修改清单</button>':''}</div></div>
   ${r.hasImages?'<p class="picwarn">本次依据文字判断。请对照 '+r.hasImages+' 处图片或嵌入内容，避免重复补写。</p>':''}`;
  return intro+(list.length?list.map((e,i)=>`<article class="editItem ${grade(e)}">
  <div class="kicker"><span>${esc(e.op)} · ${esc(kindLabel(e))}</span><button class="ghost green" data-locate="${i}">定位第 ${e.n} 段 ↗</button></div>
  <h4>${i+1}. ${esc(e.title)}</h4><div class="source">${esc(e.where)}</div><blockquote>${esc(quoteGap(e))}</blockquote>
- <p>${esc(e.why)}</p><section><b>${e.tag==='待选择'?'可选写法':e.op==='补写'?'建议在此补充':e.op==='改词'?'替换后的原句':'建议改成'}</b><p>${esc(editCopy(e))}</p></section>
+ <p>${esc(e.why)}</p>${e.delta?'<div class="source">与原文的差异　'+esc(e.delta)+'</div>':''}<section><b>${e.tag==='待选择'?'可选写法':e.op==='补写'?'建议在此补充':e.op==='改词'?'替换后的原句':'建议改成'}</b><p>${esc(editCopy(e))}</p></section>
  <div class="kicker"><span class="source">${esc(e.basis)}</span>${e.tag==='待选择'?'<button class="ghost green" data-tab="ask">去选择 →</button>':'<button class="ghost green" data-snippet="'+i+'">复制这段</button>'}</div>
  </article>`).join(''):'<div class="notice">本轮没有可定位的改动。发布和实测证据请单独查看「代码预审」。</div>')+
  `<div class="source">${esc(r.source)} ${r.url?'<a target="_blank" rel="noreferrer" href="'+esc(r.url)+'">打开飞书原文 ↗</a>':''}</div>`
@@ -300,16 +385,23 @@ async function directReview(r,refresh){
   const payload=modelPayload(r);
   r.aiSending=true;r.aiInfo='GPT-6.3 Astra 正在逐段审查原文。下方为本机初审，等待合并模型结果。';
   render();
-  const res=await fetch('/astra',{method:'POST',headers:jsonHeaders,body:JSON.stringify({confirmed:'gpt-6.3-astra',payload})});
+  const res=await fetch('/astra',{method:'POST',headers:jsonHeaders,body:JSON.stringify({protocol:2,confirmed:'gpt-6.3-astra',payload})});
   if(!current())return;
   const data=await res.json();
   if(!current())return;
   if(!res.ok||!Array.isArray(data.edits))throw Error(data.error||'模型未返回可用的修改清单。');
+  const receipt=data.receipt;
+  if(receipt?.model!=='gpt-6.3-astra'||receipt.paragraphs!==payload.正文.length||receipt.candidates!==payload.已有修改建议.length||!Array.isArray(data.checks))throw Error('模型复核记录与本次原文未对齐。请使用新版启动器。');
+  r.aiReceipt=receipt;
+  r.reconciliation={candidates:r.edits.filter(e=>!['模型建议','已选择','待选择'].includes(e.tag)).map(e=>e.title),checks:data.checks};
   r.suggestions=data.edits;docGaps(text(),r,answers,r.suggestions);
+  r.aiIncomplete=data.checks.length!==receipt.candidates||r.excluded.some(x=>x.why==='证据不足'||x.why.includes('缺少可定位'));
+  if(r.aiIncomplete)r.notes.unshift(['缺证据','模型复核','部分候选没有可定位的复核证据，未计入修改建议。请查看核对记录。']);
   const n=r.edits.filter(x=>x.tag==='模型建议').length;
   r.aiDone=true;
-  r.aiInfo='GPT-6.3 Astra 已完成审查。'+(n?'合并了 '+n+' 条模型建议。':'未新增可定位的修改。')+((data.skipped||0)+data.edits.length-n?'已过滤重复或无法定位的建议。':'');
-  if(n&&r.status==='可提需'){r.status='待核实';trail.push(r.status);r.summary='模型建议需与当前稿核对。'}
+  const omitted=r.excluded.filter(x=>!x.model).length+(data.skipped||0)+Math.max(0,data.edits.length-n);
+  r.aiInfo='GPT-6.3 Astra 已审阅 '+receipt.paragraphs+' 段文字。'+(n?'新增 '+n+' 条模型建议。':'未新增可定位的模型建议。')+(omitted?'有 '+omitted+' 条候选未列入修改稿。':'')+(r.aiIncomplete?'部分依据待核。':'')+' 代码和实测结果单独核实。';
+  if((r.edits.length||r.aiIncomplete||r.originalOpen)&&r.status==='可提需'){r.status='待核实';trail.push(r.status);r.summary='模型建议需与当前稿核对。'}
  }catch(err){
   if(!current())return;
   r.aiError=true;
@@ -480,9 +572,22 @@ $('run').onclick=()=>{
 };
 function review(refresh=false,invoke=false){
  if(report?.aiBusy)return;
+ const refs=missingReferences(text());
+ if(!demo&&refs.length){
+  const oldLink=$('url').value;
+  invalidate();$('url').value=oldLink;
+  if(feishu(oldLink))$('refreshDoc').hidden=false;
+  $('hint').textContent='正文引用了未找到的章节 '+refs.join('、')+'。请补齐这些章节或标明外部引用。本次未调用模型，未生成修改稿。';
+  return false
+ }
  version++;round=round||1;report=evaluateDraft(text(),scope,answers,demo);pending={};
  if($('url').value&&feishu($('url').value))report.url=feishu($('url').value);
  apply01(text(),report,answers,report.url||"");addDocSource(report);
+ report.paragraphs=lineMap(text()).length;
+ report.coverage=fromFeishu?.coverageInfo;
+ report.pendingSource=outstandingRows(text());
+ report.originalOpen=report.pendingSource.length;
+ if(report.originalOpen)report.notes.unshift(...report.pendingSource.map(x=>['原稿待确认','第 '+x.n+' 段',x.quote]));
  report.hasImages=fromFeishu?.pictures||0;docGaps(text(),report,answers);tab='patch';
  if(!trail.length||trail.at(-1)!==report.status)trail.push(report.status);
  $('idle').hidden=true;$('report').hidden=false;$('save').disabled=$('export').disabled=false;document.querySelector('.workspace').classList.add('reviewing');$('run').querySelector('span').textContent='重新审查';
@@ -504,11 +609,12 @@ function render(){
  all('.rail div').forEach((el,i)=>el.className=i===2&&!r.code?.passed?'todo':'done');
  let tabs=[['patch','文档修改',r.edits.length],['ask','待决',q.length],['notes','核实项',n.filter(x=>!['已决','技术选择','历史对照','产品未决定'].includes(x[0])&&!(x[0]==='代码预审'&&x[1]==='复核')).length],['retro','复盘',r.cases.length],['code','代码预审',''],['tests','验收',t.length]];
  const extra=(r.extraAsk||[]).filter(s=>!q.some(x=>x.q===s));const numQ=q.length+extra.length;tabs[1][2]=numQ;const previous=r.aiDone?'GPT-6.3 Astra':r.aiBusy?'GPT-6.3 处理中':r.aiError?'仅本机结果':r.checked?'复核回执':r.history?'样例回放':demo?'练习草稿':'本地规则初审';
- let head=`<div class="banner ${numQ?'alert':r.status==='可提需'?'pass':''}"><div class="row"><h3>文档修改 · ${r.edits.length} 处</h3><span class="tiny">${previous}　·　第 ${round} 轮</span></div><p>${esc(r.docSummary)}</p><span class="tiny">提需结论　${esc(r.status)}　·　${esc(scope.join(' / '))}　·　${numQ} 项待决　·　${t.length} 项待验收</span></div>
+ let head=`<div class="banner ${numQ?'alert':r.status==='可提需'?'pass':''}"><div class="row"><h3>修改建议 · ${r.edits.length} 条</h3><span class="tiny">${previous}　·　第 ${round} 轮</span></div><p>${esc(r.docSummary)}</p><span class="tiny">提需结论　${esc(r.status)}　·　${esc(scope.join(' / '))}　·　${numQ} 项新增待决${r.originalOpen?` · 原稿待确认 ${r.originalOpen} 段`:''}　·　${t.length} 项待验收</span></div>
  ${r.aiInfo?'<div role="status" class="notice modelState '+(r.aiError?'failed':r.aiBusy?'busy':'complete')+'">'+esc(r.aiInfo)+'</div>':''}<div class="statusRow"><button id="matched" data-tab="retro">相关复盘 · ${r.cases.length} 项</button><button data-tab="code" class="codeState" id="codeState">正在预审代码…</button></div><div class="source" role="status" hidden id="current03"></div><div class="tabs">${tabs.map(([k,label,num])=>`<button data-tab="${k}" class="${k===tab?'active':''}">${label} ${num}</button>`).join('')}</div>`;
  let body='';
  if(tab==='ask'){
-   if(extra.length)body+=extra.map(s=>'<div class="item"><div class="label">深审待决 · 请修改原文后再审</div>'+esc(s)+'</div>').join('');if(!numQ)body='<div class="notice">本次范围内暂无新增产品选择。未核实的内容请看「核实项」。</div>';
+   if(r.originalOpen)body+='<div class="notice">原稿已列出 '+r.originalOpen+' 段待确认内容，详见「核实项」。这些内容不会重复计入新增问题。</div>';
+   if(extra.length)body+=extra.map(s=>'<div class="item"><div class="label">深审待决 · 请修改原文后再审</div>'+esc(s)+'</div>').join('');if(!numQ&&!r.originalOpen)body='<div class="notice">规则未新增产品选择。仍需检查原稿待确认内容及核实项。</div>';
    else if(round>=3)body='<div class="notice">已到第 3 轮，未决问题转人工确认，不自动选定。请将决定补进原文后重新审查。</div>';
    body+=q.map((item,i)=>`<div class="item"><div class="label">${item.rule}　产品未决定</div><h4>${i+1}. ${esc(item.q)}</h4><p>${esc(item.why)}</p><div class="source">${esc(item.source)}</div>
     ${item.opts.map(([title,s],j)=>`<label class="opt"><input type="radio" name="${item.id}" data-opt="${j}" ${round>=3?'disabled':''} ${pending[item.id]===s?'checked':''}><span>${esc(title)}<small>${esc(s)}</small></span></label>`).join('')}
@@ -586,12 +692,13 @@ function mergeReceipt(result,r){
    const left=[...new Set([...(record['产品阻断']||[]),...local])];
    r.extraAsk=record['产品阻断'];r.checked=true;
    r.status=left.length?'需补决策':result.status;
+   if(r.status==='可提需'&&(r.originalOpen||r.aiError||r.aiIncomplete||!r.aiDone||r.edits.length>0)){r.status='待核实';result.notes.push('原稿仍有待确认内容、未处理的建议，或本次模型复核未完成。')}
    if(r.status==='可提需'&&(r.code?.busy&&!r.code.finished||!r.code?.rows?.length||r.code?.error||r.code.rows.some(b=>b.selected!==false&&(!b.remote||!b.safe||b.scanError)))){
     r.status='待核实';result.notes.push('本轮仓库来源或远端引用未完成核对，不能只凭历史回执放行。')
    }
    if(r.code)r.code.passed=r.status==='可提需';
    r.summary=r.status==='可提需'?'同批证据和逐入口记录通过结构核验，适用范围以审查回执为准。':left.length?'仍有未决问题，请补充明确决定后复审。':'回执仍缺必要证据，请查看核实项。';
-   r.source='本机复核回执 · '+record['审查依据'];
+   r.source=(fromFeishu?r.source+'　':'')+'本机复核回执 · '+record['审查依据'];
    if(record['补充稿']?.length){r.notes.push(...record['补充稿'].map(s=>['回执原建议','原文待比对',s]))}
    if(record['验收步骤']?.length)r.tests=record['验收步骤'];
    r.notes=[...r.notes.filter(n=>n[1]!=='复核'&&n[1]!=='R09'),...left.map(s=>['产品未决定','复核',s]),...result.notes.map(s=>['待核实','复核',s]),...record['已决'].map(s=>['已决','复核',s]),['代码预审','复核',r.summary]];
@@ -612,7 +719,7 @@ function records(){
  all('[data-read]').forEach(b=>b.onclick=()=>{const x=list[+b.dataset.read];modal('保存时的报告','<div class="copytext">'+esc(x.markdown)+'</div><button class="soft" id="dl">导出原报告</button>');$('dl').onclick=()=>download('历史审查.md',x.markdown)});
  all('[data-del]').forEach(b=>b.onclick=()=>{modal('移除本机记录？','<p>仅移除这份浏览器记录，不影响原文件。</p><button class="outline" id="del">确认移除</button>');$('del').onclick=()=>{list.splice(+b.dataset.del,1);persist(list);$('modal').close();records()}})
 }
-$('rules').innerHTML='<div class="intro"><div><h1>审查规则库</h1><p>从产品、设计、研发和测试四个视角检查。按场景检查，历史案例不替代当前决定。</p></div><button data-nav="work" class="outline">返回工作台</button></div><div class="panel"><h2>如何判断能否提需</h2><p style="margin-top:8px">产品行为未定，先补决策。行为明确但仍缺资料或同批代码证据，标待核实。逐端发布和入口证据完整且无阻断，才可提需。已决定的旧稿差异直接给改稿，只有同版本复现并排除配置等因素才能判实现漏做。纯技术选型交给研发。</p></div><div class="notice">本地初审根据文字与场景提示风险。人物原话、版本生效、真实实现和外部证据需深审核实。最多三轮，剩余问题由人决定。</div><div class="cards">'+rules.map(([k,w,s],i)=>`<article class="panel"><span class="tag">R${String(i+1).padStart(2,'0')}　·　${w}</span><h2>${k}</h2><p>${s}</p></article>`).join('')+'</div>';
+$('rules').innerHTML='<div class="intro"><div><h1>审查规则库</h1><p>从产品、设计、研发和测试四个视角检查。按场景检查，历史案例不替代当前决定。</p></div><button data-nav="work" class="outline">返回工作台</button></div><div class="panel"><h2>如何核对原稿</h2><p>先核对正文目录及文末。遇到未读章节就停止，不把摘录当全文。按当前生效条款对照概述、细则、验收与待确认项。原文已有结论的内容不重复补写，历史实现不作为新增入口的依据。已列待确认、技术核实、图片和缺证据内容单列。模型建议须能定位原句并写清差异。</p></div><div class="panel"><h2>如何判断能否提需</h2><p style="margin-top:8px">产品行为未定，先补决策。行为明确但仍缺资料或同批代码证据，标待核实。逐端发布和入口证据完整且无阻断，才可提需。已决定的旧稿差异直接给改稿，只有同版本复现并排除配置等因素才能判实现漏做。纯技术选型交给研发。</p></div><div class="notice">本地初审根据文字与场景提示风险。人物原话、版本生效、真实实现和外部证据需深审核实。最多三轮，剩余问题由人决定。</div><div class="cards">'+rules.map(([k,w,s],i)=>`<article class="panel"><span class="tag">R${String(i+1).padStart(2,'0')}　·　${w}</span><h2>${k}</h2><p>${s}</p></article>`).join('')+'</div>';
 $('examples').innerHTML=demos.map(d=>`<button data-demo="${d.key}"><span class="tile ${d.color}">${icon(d.icon)}</span><span><b>${d.name}</b><small>${d.label}</small></span>${icon('right')}</button>`).join('');
 document.addEventListener('click',e=>{
  const b=e.target.closest('button');if(!b)return;const d=b.dataset;
@@ -650,7 +757,7 @@ async function startRead(){
  $('url').value=link;invalidate();let v=version;loading=true;transfer=new AbortController();setReading(true);
  setReadState('正在打开飞书浏览器…');
  try{
-  const resp=await fetch('/feishu',{method:'POST',signal:transfer.signal,headers:{'Content-Type':'application/json','X-Desk-Review':'1'},body:JSON.stringify({url:link})});
+  const resp=await fetch('/feishu',{method:'POST',signal:transfer.signal,headers:{'Content-Type':'application/json','X-Desk-Review':'1'},body:JSON.stringify({protocol:2,url:link})});
   if(!resp.ok)throw Error((await resp.json()).error||'请重新启动本机工作台。');
   const stream=resp.body.getReader(),decode=new TextDecoder();let buffer='',got=null;
   while(!got){
@@ -662,21 +769,24 @@ async function startRead(){
     if(!row)continue;const event=JSON.parse(row);
     if(event.kind==='error')throw Error(event.message);
     if(event.kind==='login')setReadState('请在飞书阅读器登录，登录后自动继续。');
-    if(event.kind==='progress')setReadState('读取正文中　'+event.percent+'% · 已整理 '+event.lines+' 段');
+    if(event.kind==='progress')setReadState(event.retry?'目录或正文未核齐，正在重新加载…':event.waiting?'等待飞书继续加载正文，请保持阅读器可见…':'读取正文中　'+event.percent+'% · 已整理 '+event.lines+' 段'+(event.expected?' · 已见 '+event.headings+' 个标题，目录 '+event.expected+' 项':''));
     if(event.kind==='ready')got=event
    }
   }
   if(v!==version)return;
   if(!got||!validText(got.body)||!got.lines||!got.title)throw Error('没有读到可审查的正文。请检查文档权限。');
+  const c=got.coverage;
+  if(!c||c.version!==2||c.end!==true||!Number.isInteger(c.expected)||c.expected<0||!Number.isInteger(c.headings)||c.matched!==c.expected||c.headings<c.expected)throw Error('正文未读到末尾或目录未核齐，已停止审查。请重新读取完整原文。');
+  const coverage=c.expected?'目录标题已核对 '+c.matched+'/'+c.expected:'已滚动至文末，未取得目录，无法逐章核对';
   const raw=got.body.trim().startsWith(got.title+'\n')?got.body.trim():got.title+'\n'+got.body;
   if(raw.length>maxChars)throw Error('文档超过 16 万字，请按章节拆分。');
   const picked=scope.slice(),manual=scopeChosen;
   transfer=null;loading=false;setReading(false);
   insert(raw,'飞书 · '+got.title);if(manual){scope=picked;meta()}
-  fromFeishu={link,lines:got.lines,pictures:got.pictures,ts:new Date().toLocaleString('zh-CN',{hour12:false})};
-  $('hint').textContent='飞书正文已读取 · '+got.lines+' 段'+(got.pictures?' · '+got.pictures+' 个图片或嵌入内容请对照原文':'');
+  fromFeishu={link,coverage,coverageInfo:c,lines:got.lines,pictures:got.pictures,ts:new Date().toLocaleString('zh-CN',{hour12:false})};
+  $('hint').textContent=coverage+' · '+got.lines+' 段'+(got.pictures?' · '+got.pictures+' 个图片或嵌入内容请对照原文':'');
   $('refreshDoc').hidden=false;
-  review(false,true);toast('已读取飞书原文，正在审查')
+  if(review(false,true)!==false)toast('已读取飞书原文，正在审查')
  }catch(e){
   if(v!==version)return;
   setReadState('本次未生成报告');
@@ -688,7 +798,7 @@ async function startRead(){
 $('refreshDoc').onclick=()=>protect(()=>{const link=$('url').value;$('draft').value='';name='';invalidate();$('url').value=link;mode('link');startRead()});
 function addDocSource(r){
  if(!fromFeishu)return;
- r.source='飞书浏览器于 '+fromFeishu.ts+' 读取正文 '+fromFeishu.lines+' 段。段号按提取后的非空正文计算。当前结论仅依据已读材料。';
+ r.source='飞书浏览器于 '+fromFeishu.ts+' 读取正文 '+fromFeishu.lines+' 段。'+fromFeishu.coverage+'。段号按提取后的非空正文计算。当前结论仅依据已读材料。';
  if(fromFeishu.pictures)r.notes.unshift(['设计核实','R01',fromFeishu.pictures+' 个图片或嵌入内容未做图像识别。请对照原型和可见文字，核实按钮、弹层及返回状态。']);
  r.url=fromFeishu.link;
 }

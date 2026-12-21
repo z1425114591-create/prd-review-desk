@@ -30,6 +30,28 @@
               "补写",
               "改写"
             ]
+          },
+          "delta": {
+            "type": "string"
+          },
+          "related": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "n": {
+                  "type": "integer"
+                },
+                "quote": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "n",
+                "quote"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -39,13 +61,55 @@
           "body",
           "basis",
           "n",
-          "op"
+          "op",
+          "delta",
+          "related"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "已覆盖",
+              "未覆盖",
+              "已列待确认",
+              "超出范围",
+              "证据不足",
+              "重复"
+            ]
+          },
+          "n": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "status",
+          "n",
+          "quote",
+          "reason"
         ],
         "additionalProperties": false
       }
     }
   },
   "required": [
+    "checks",
     "edits"
   ],
   "additionalProperties": false
