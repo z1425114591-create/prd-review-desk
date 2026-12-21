@@ -1,13 +1,13 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob:; worker-src blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob:; img-src data: blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
-<meta name="referrer" content="no-referrer"><title>需求门禁 Agent · PRD Review</title><link rel="stylesheet" href="style.css?v=4"><script src="entry.js?v=4"></script></head><body>
+<meta name="referrer" content="no-referrer"><title>需求门禁 Agent · PRD Review</title><link rel="stylesheet" href="style.css?v=6"><script src="entry.js?v=4"></script></head><body>
 <header><div class="nav wrap">
 <div class="brand"><svg width="36" height="38" viewBox="0 0 40 40" fill="none"><path d="M20 1 37 9v10q0 12-17 20Q3 31 3 19V9z" fill="#3ce1c1"/><path d="M20 7 8 13v7q0 8 12 14z" fill="#18b59f"/><path d="m12 20 5.5 5.5L29 14" stroke="#0b2433" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><b>PRD Review</b><span>产品工作台</span></div>
 <nav><button data-nav="work" class="active">需求审查</button><button data-nav="history">审查记录</button><button data-nav="rules">规则库</button></nav>
 <div class="topright"><span class="secure"><i data-i="lock"></i>浏览器运行</span><button id="help" aria-label="使用帮助" title="使用帮助"><i data-i="help"></i></button></div></div></header>
 <main class="wrap">
 <section id="work">
-<div class="intro"><div><h1>需求门禁 Agent <small>A1</small></h1><p>粘贴飞书链接、上传文档或粘贴正文，逐段找出缺口并生成修改稿。</p></div><button data-nav="rules" class="outline"><i data-i="list"></i>查看复盘规则</button></div>
+<div class="intro"><div><h1>需求门禁 Agent <small>A1</small></h1><p>粘贴飞书链接、上传文档或粘贴正文，逐段找出缺口并生成修改稿。</p></div><div class="introTools"><button id="modelLog" class="outline"><i data-i="log"></i>模型调用记录<span id="callCount"></span></button><button data-nav="rules" class="outline"><i data-i="list"></i>查看复盘规则</button></div></div>
 <div id="connection" hidden><span>本机完整版支持飞书读取、GPT-6.3 和本机代码预审。</span><div><button class="ghost" id="setup">如何启动</button><a href="#full" id="localEntry">进入本机完整版 →</a></div></div>
 <div class="workspace">
 <article class="panel input">
@@ -31,8 +31,18 @@
 <button id="run" class="primary"><i data-i="scan"></i><span>开始审查</span><i data-i="arrow"></i></button>
 <div class="privacy"><i data-i="shield"></i>正文和文件由浏览器处理。使用 GPT-6.3 请进入本机完整版。</div></div></article>
 <article class="panel output">
-<div class="row"><h2><i data-i="list"></i>审查结果</h2><div class="actions"><button id="save" class="ghost" disabled><i data-i="save"></i>保存记录</button><button id="export" class="ghost" disabled><i data-i="download"></i>导出修改稿</button></div></div>
-<div class="rail"><div>文档解析</div><div>复盘核对</div><div>代码预审</div><div>文档修改</div></div>
+<div class="row"><h2><i data-i="list"></i><span id="resultTitle">审查结果</span></h2><div class="actions"><button id="save" class="ghost" disabled><i data-i="save"></i>保存记录</button><button id="export" class="ghost" disabled><i data-i="download"></i>导出修改稿</button></div></div>
+<div class="rail"><div>文档解析</div><div>复盘核对</div><div>代码同步与预审</div><div id="stageFour">文档修改</div></div>
+<section id="running" class="progressBox" hidden>
+<div class="progressCore">
+<div class="clockFace" aria-hidden="true"><i data-i="scan"></i></div>
+<div id="stepLabel"></div>
+<h3 role="status" id="progressTitle"></h3>
+<p id="progressHint"></p>
+<div class="elapsedBox">已用时间 <time id="elapsed" role="timer">00:00</time></div>
+</div>
+<div id="syncDetails"></div><div class="modelLine"><span><b id="modelSummary"></b><small id="modelDuration"></small></span><button id="runLog" class="ghost green">调用记录 ↗</button></div>
+<div id="progressNote"></div></section>
 <div id="idle">
 <svg viewBox="0 0 250 160" width="223" height="142" fill="none" aria-hidden="true">
 <defs><linearGradient id="g" x1=".5" x2=".5" y1="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e6f4f3"/></linearGradient><linearGradient id="h" x2=".5" y2="1"><stop stop-color="#55cfbd"/><stop offset="1" stop-color="#198c82"/></linearGradient></defs>
@@ -52,4 +62,4 @@
 <footer><span>PRD Review　/　A1 需求门禁</span><span>需求工作台　·　按段审查　·　不回写原文</span></footer></main>
 <dialog id="modal"><div class="row"><h2 id="modalTitle"></h2><button id="close" aria-label="关闭"><i data-i="x"></i></button></div><div id="info"></div></dialog><div role="status" id="toast" hidden></div>
 <input type="file" hidden multiple id="evidence" accept=".json">
-<script src="app.js?v=5"></script></body></html>
+<script src="app.js?v=6"></script></body></html>

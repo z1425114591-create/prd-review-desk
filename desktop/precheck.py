@@ -2,7 +2,8 @@
 The browser can submit a list of terms, never a repository path or a revision.
 """
 from pathlib import Path
-import subprocess,json,re,os
+import subprocess,json,re,os,datetime
+from sync_check import compare_refs
 CONFIG=Path(__file__).resolve().parent/'repositories.local.json'
 LABELS=('iOS','Android','PC')
 def git(root,*args):
@@ -21,6 +22,17 @@ def scan(label,c,terms):
         if not p.is_absolute() or not (p/'.git').exists():return row
         branch=git(p,'rev-parse','--abbrev-ref','HEAD')
         dirty=bool(git(p,'status','--porcelain=v1','--untracked-files=normal'))
+        row.update(branch=branch,dirty=dirty,when=datetime.datetime.now().astimezone().isoformat(timespec='seconds'),
+                   sync='远端未核实',tagMatched=False)
+        try:
+            remote=git(p,'ls-remote','--heads','--tags','origin')
+            local=git(p,'for-each-ref','--format=%(objectname) %(refname)','refs/remotes/origin/','refs/tags/')
+            row.update(compare_refs(remote,local,c.get('releaseRef'),sha))
+        except (OSError,subprocess.TimeoutExpired,ValueError):
+            row['sync']='远端核对失败，仅可对照本机固定提交'
+        if row.get('tagSpecified') and not row['tagMatched']:
+            row['note']='发布标签与提交不吻合或缺失，已停止该端检查。'
+            return row
         if git(p,'rev-parse','--verify',sha+'^{commit}')!=sha:return row
         row.update(sha=sha,version=str(c['version'])+' · 已填报，发布待复核',safe=True)
         locs=[]
@@ -51,5 +63,5 @@ def run(data):
         config=json.loads(CONFIG.read_text(encoding='utf8'))
         if not isinstance(config,dict):raise ValueError('请检查本机预审配置')
     return dict(rows=[scan(k,config.get(k),terms) for k in scope],
-        note='仅检查本机已填报的固定提交。未自动同步远端，需复核实际发布、入口调用和实测结果。' if config else '尚未配置本机仓库。可按 README 设置各端已核实的发布记录，或补充已生成的预审证据。')
+        note='只读核对远端引用与填写的固定提交，未更改本机分支。实际发布及完整调用链待核。' if config else '尚未配置本机仓库。可按 README 设置各端已核实的发布记录，或补充已生成的预审证据。')
 

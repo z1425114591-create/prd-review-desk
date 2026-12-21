@@ -61,7 +61,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
     def do_GET(self):
         if self.headers.get('Host')!=HOST:return self.send({},403)
-        if self.path=='/health':return self.send({'app':'prd-desk-local','protocol':2})
+        if self.path=='/health':return self.send({'app':'prd-desk-local','protocol':3})
         path=self.path.split('?',1)[0]
         kinds={'/':'text/html','/app.js':'application/javascript','/entry.js':'application/javascript','/reader.js':'application/javascript','/style.css':'text/css'}
         if re.fullmatch(r'/assets/pdf-[0-7][.]txt',path):kinds[path]='text/plain'
@@ -76,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<n<(8192 if self.path in ('/feishu','/preflight') else 1500000 if self.path=='/astra' else 20000000):return self.send({'error':'文件过大'},413)
             data=json.loads(self.rfile.read(n).decode('utf-8'),object_pairs_hook=gate.distinct)
             if self.path=='/preflight':return self.send(precheck.run(data))
-            if self.path in ('/astra','/feishu') and (not isinstance(data,dict) or data.get('protocol')!=2):
+            if self.path in ('/astra','/feishu') and (not isinstance(data,dict) or data.get('protocol')!=3):
                 return self.send({'error':'当前页面使用旧审查规则，请保留需要的草稿后刷新页面，重新读取原稿。'},409)
             if self.path=='/astra':return self.send(astra.run(data))
             if self.path=='/feishu':return reader.stream(self,data)
