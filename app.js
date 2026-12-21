@@ -47,22 +47,36 @@ function missingReferences(raw){
  const rows=raw.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
  const refs=new Set(),present=new Set();
  for(const x of rows){
-   const head=x.match(/^(?:#{1,6}\s*)?(?:第\s*)?(\d+(?:\.\d+)*)(?:[、.．]\s*|\s+|章)/);
+   const head=x.match(/^(?:#{1,6}\s*)?(?:第\s*)?(\d+(?:\.\d+)*)(?:[、.．](?!\d)\s*|\s+|章|节|$)/);
    if(head)present.add(head[1]);
-   if(/外部|另见文档|其他文档|其他需求|参见附件|上一版|旧版文档/.test(x))continue;
-   for(const m of x.matchAll(/(?:详见|参见|见)\s*(?:本稿|本文|下文)?(?:第\s*)?(\d+(?:\.\d+){1,3})(?=节|的|[、，。；]|$)|第\s*(\d+)\s*章(?:为准|所述|说明|详述|执行|规定|中)/g))refs.add(m[1]||m[2])
+   for(const clause of x.split(/[；。！？\n]/)){
+    if(/外部|另见文档|其他文档|其他需求|参见附件|上一版|旧版文档/.test(clause))continue;
+    // Treat a list of named sections as separate references, not just its first item.
+    for(const m of clause.matchAll(/(?:(?:详见|参见|见|参照|以)\s*(?:(?:本稿|本文|下文)\s*)?(?:第\s*)?|第\s*)(\d+(?:\.\d+){1,3}(?:\s*(?:节\s*)?(?:和|或|以及|及|与|、|，|,|\/)\s*(?:第\s*)?\d+(?:\.\d+){1,3})*)(?=\s*(?:节|的|为准|所述|中|[，、,：:）)】]|$))/g)){
+     if(m[0].startsWith('以')&&!/^为准/.test(clause.slice(m.index+m[0].length).trim()))continue;
+     for(const id of m[1].match(/\d+(?:\.\d+)+/g))refs.add(id)
+    }
+    for(const m of clause.matchAll(/第\s*(\d+)\s*章(?:为准|所述|说明|详述|执行|规定|中)|(?:详见|参见|见)\s*第\s*(\d+)\s*章/g))refs.add(m[1]||m[2])
+   }
  }
  return [...refs].filter(key=>![...present].some(x=>x===key||x.startsWith(key+'.')))
 }
 function outstandingRows(raw){
- const rows=(typeof lineMap==='function'?lineMap:require('./gaps.js').lineMap)(raw),out=[];let active=false;
+ const rows=(typeof lineMap==='function'?lineMap:require('./gaps.js').lineMap)(raw),out=[];let active=false,chapter=0,listIndex=0;
  for(const row of rows){
   const x=row.quote;
-  if(/^(?:#{1,6}\s*|[一二三四五六七八九十0-9.、 ]+)?(?:待确认(?:事项|项|问题)|未决问题|待决事项|待对齐事项)[：:]?\s*$/.test(x)){active=true;continue}
-  if(active&&/^(?:#{1,4}\s|\d+[.、]\s|[一二三四五六七八九十]+、)/.test(x))active=false;
-  if(/^(?:旧版留档|旧版方案|旧版原型|留档说明|历史参考|历史方案|已解决|已确认|已废弃|已决定|不再需要确认|历史记录|已结论|无待确认|已关闭)/.test(x))continue;
-  if(active&&x.length>=4&&!/^https?:|^[-—\s]+$/.test(x)&&x!==rows[0].quote ||
-    /(?:待确认|待核对|仍需确认|待联调|待产品决定|有待确认|暂未明确)/.test(x)&&!/(?:无需|不用|已经|已完成)确认/.test(x))out.push({...row,section:active});
+  const label=x.replace(/^#{1,6}\s*/,'').replace(/^(?:第\s*[一二三四五六七八九十0-9]+\s*章|[一二三四五六七八九十]+、|\d+(?:\.\d+)*(?:[.、．)）]|\s+)|[-*•])\s*/,'');
+  if(/^(?:待确认(?:事项|项|问题|内容)?|未决问题|待决事项|待对齐事项)[：:]?$/.test(label)){
+   active=true;listIndex=0;chapter=Number(x.match(/^(?:#+\s*)?第?\s*(\d+)/)?.[1]||0);continue
+  }
+  const numbered=Number(x.match(/^(\d+)[.、．)）](?!\d)/)?.[1]||0);
+  if(active&&(/^(?:#{1,6}\s|第\s*[一二三四五六七八九十0-9]+\s*章)/.test(x)||
+   /^(?:验收(?:标准|条件|步骤|用例)?|附录|后续章节|修订记录|历史记录|发布计划|旧版留档|参考资料|埋点(?:需求|方案)?|变更记录)[：:]?$/.test(label)||
+   (chapter&&numbered>chapter&&numbered!==listIndex+1&&!/[，。？?！]/.test(label)&&label.length<25)))active=false;
+  if(active&&numbered)listIndex=numbered;
+  if(/^(?:旧版留档|旧版方案|旧版原型|留档说明|历史参考|历史方案|已解决|已确认|已废弃|已决定|不再需要确认|历史记录|已结论|无待确认|已关闭|无需确认|暂无|无$)/.test(label))continue;
+  if(active&&label.length>=2&&!/^https?:|^[-—\s]+$/.test(label) ||
+    /(?:待确认|待核对|仍需确认|待联调|待产品决定|有待确认|暂未明确)/.test(label)&&!/(?:无需|不用|已经|已完成)确认/.test(label))out.push({...row,section:active});
  }
  const named=out.filter(x=>x.section);
  return named.length?named:out
