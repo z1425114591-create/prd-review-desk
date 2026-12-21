@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob:; style-src 'self'; worker-src blob:; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<title>需求审查工作台 · PRD Review</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<header><div class="wrap nav">
+<strong><svg width="31" height="31" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 7v9q0 9-13 14Q3 25 3 16V7Z" fill="#64e5bc"/><path d="m10 16 4 4 8-9" stroke="#082b36" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>需求审查工作台</strong>
+<nav><span class="badge">公开版</span><button id="how">使用说明</button></nav>
+</div></header>
+<main class="wrap">
+<div class="heading"><div><h1>提需前，先检查这份 PRD</h1><p>从用户实际操作倒推文档缺口，逐段给出修改建议。</p></div><span class="safe">●　正文仅在当前浏览器处理</span></div>
+<div class="grid">
+<article class="panel left" id="drop">
+<div class="row"><h2>需求文档</h2><button class="quiet" id="clear">清空</button></div>
+<div class="methods"><button id="choose">＋ 导入文档</button><button id="paste">粘贴正文</button><button id="link">飞书文档 ↗</button></div>
+<input type="file" id="file" hidden accept=".txt,.md,.markdown,.docx,.pdf">
+<div class="row meta"><span id="name">直接输入或拖入文档</span><span id="count">0 字</span></div>
+<textarea id="text" aria-label="需求正文" spellcheck="false" autocomplete="off" placeholder="在这里粘贴需求，或选择下方的示例。&#10;&#10;例如：用户点击「收藏」后，文章出现在收藏列表。"></textarea>
+<div class="row hint"><span>Word、PDF、Markdown、TXT</span><span>≤ 15 MB</span></div>
+<div id="info" role="status"></div>
+<div class="row range"><span>涉及端</span><div class="platform"><button aria-pressed="true">iOS</button><button aria-pressed="true">Android</button><button aria-pressed="false">PC</button></div></div>
+<button class="main" id="run">开始审查 <span>→</span></button>
+<div class="privacy">浏览器规则检查 · 无需登录 · 不上传文档</div>
+</article>
+<article class="panel right" id="result">
+<div class="row"><h2>文档修改</h2><div><button class="quiet" id="copy" disabled>复制清单</button><button id="export" disabled>导出修改稿</button></div></div>
+<div id="idle">
+<svg width="198" height="154" viewBox="0 0 208 158" fill="none" aria-hidden="true">
+<ellipse cx="103" cy="82" rx="91" ry="62" fill="#eaf8f4"/>
+<path d="m46 20 90 10-12 106-90-10z" stroke="#afd9d1" stroke-width="2" fill="#c7efe3"/>
+<rect x="61" y="14" width="90" height="116" rx="10" fill="white" stroke="#a6cbc6" stroke-width="2"/>
+<path d="M77 34h36M77 51h58M77 63h58M77 91h32M77 103h27" stroke="#c1d3db" stroke-width="5" stroke-linecap="round"/>
+<path d="M77 34h27" stroke="#0e9a85" stroke-width="5" stroke-linecap="round"/>
+<path d="m163 111 20 20" stroke="#08786e" stroke-width="10" stroke-linecap="round"/>
+<circle cx="144" cy="93" r="27" fill="white" stroke="#21a994" stroke-width="7"/><path d="m133 92 8 8 14-16" stroke="#0f8777" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M175 28v18M166 37h18M22 87v12M16 93h12" stroke="#6fcfb7" stroke-width="3" stroke-linecap="round"/>
+</svg>
+<h3>等待审查</h3><p>放入一份需求，查看需要补写或修改的原句。<br>每条建议都附修改原因和验收方法。</p><button id="example">试跑示例 →</button>
+</div>
+<section id="report" hidden><div id="summary" role="status"></div>
+<div class="tabs"><button data-show="edits" class="current">修改建议</button><button data-show="tests">验收清单</button></div>
+<div id="cards"></div></section>
+</article></div>
+<div class="row examplesTitle"><h2>试跑示例</h2><span>虚构场景 · 可自由改写</span></div>
+<div id="examples"></div>
+<footer>公开版运行通用规则，不接入私人账号、模型或代码仓库。请先核对建议，再用于正式需求。</footer>
+</main>
+<dialog id="help"><div class="row"><h2 id="title">使用说明</h2><button id="close">关闭</button></div>
+<div id="explain"><p>点击左侧「开始审查」，从用户入口、正常操作、失败恢复和状态保留等方面检查当前稿。点击建议旁的段落号可以定位原文。修改左侧副本并重新审查，检查问题是否消除。</p><p>支持粘贴文字、导入 Word 文档、文字型 PDF、Markdown 或 TXT。图片、扫描件、修订和复杂表格请自行核对。未命中规则不代表完整或已验收。</p><p>本页仅执行浏览器规则，不会向远端发送文档内容，也不会读取个人电脑的项目或账户。刷新页面前请导出修改稿。</p></div>
+<div id="feishu" hidden><p>在有权限的飞书浏览器页面打开文档，复制需要审查的文字，再回到这里粘贴。公开页不会使用你的飞书登录态。</p><input id="url" placeholder="粘贴飞书 docx、doc 或 wiki 链接" type="url" aria-label="飞书链接"><p id="urlerror"></p><button id="open" class="main">在浏览器打开原文 ↗</button></div>
+</dialog><div role="status" id="toast" hidden></div></body></html>
