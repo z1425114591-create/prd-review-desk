@@ -71,6 +71,8 @@ function outstandingRows(raw){
   }
   const numbered=Number(x.match(/^(\d+)[.、．)）](?!\d)/)?.[1]||0);
   if(active&&(/^(?:#{1,6}\s|第\s*[一二三四五六七八九十0-9]+\s*章)/.test(x)||
+   /^(?:旧版留档|旧版原型|留档说明|历史参考|附录|参考资料|修订记录)(?:[\s：:｜|]|$)/.test(label)||
+   /^(?:[|｜]\s*)?(?:前置条件\s*[|｜]\s*输入或操作\s*[|｜]\s*通过条件|场景\s*[|｜]\s*处理规则\s*[|｜]\s*预期效果)/.test(label)||
    /^(?:验收(?:标准|条件|步骤|用例)?|附录|后续章节|修订记录|历史记录|发布计划|旧版留档|参考资料|埋点(?:需求|方案)?|变更记录)[：:]?$/.test(label)||
    (chapter&&numbered>chapter&&numbered!==listIndex+1&&!/[，。？?！]/.test(label)&&label.length<25)))active=false;
   if(active&&numbered)listIndex=numbered;
