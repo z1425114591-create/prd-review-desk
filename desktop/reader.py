@@ -16,7 +16,9 @@ def stream(handler,data):
     if not one.acquire(blocking=False):return handler.send({'error':'正在读取另一篇文档，请稍后再试。'},409)
     p=None
     try:
-        p=subprocess.Popen([str(PROGRAM)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True)
+        args=[str(PROGRAM)]
+        if data.get('interactiveLogin') is True:args.append('--interactive-login')
+        p=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,close_fds=True)
         p.stdin.write((link+'\n').encode());p.stdin.close()
         handler.send_response(200)
         handler.send_header('Cache-Control','no-store')

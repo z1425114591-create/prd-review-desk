@@ -400,6 +400,7 @@ function recordEnd(c,status,details={}){
  storeCall(c)
 }
 function clearProgress(){
+ $('loginAction').hidden=true;
  if(progress?.interval!=null)clearInterval(progress.interval);
  progress=null;
  $('syncDetails').innerHTML='';
@@ -792,7 +793,7 @@ function protect(action){if(!text()&&!$('url').value){action();return}
  $('replace').onclick=()=>{$('modal').close();action()};$('cancel').onclick=()=>$('modal').close()}
 $('reset').onclick=()=>protect(()=>{$('draft').value=$('url').value=name='';scope=order.slice(0,2);scopeChosen=false;invalidate();mode('link')});
 $('draft').oninput=ev=>{let had=!!report,wasExample=demo;if(wasExample)name='样例改稿 · 重新初审';invalidate();if(ev.inputType==='insertFromPaste'){detect();meta()}if(had)$('hint').textContent='正文已改变，旧结论与选项已失效。请重新审查。'};
-$('url').oninput=()=>{if(report)invalidate();$('hint').textContent='';setReadState('支持 Doc、Docx 和知识库文档页')};
+$('url').oninput=()=>{if(report||progress)invalidate();$('hint').textContent='';setReadState('支持 Doc、Docx 和知识库文档页')};
 function feishu(s){return linkOnly(s)}
 function getLink(){const u=feishu($('url').value);if(!u)$('hint').textContent='请粘贴一条有效的飞书 docx、doc 或 wiki 文档链接。';return u}
 $('drop').onclick=()=>$('file').click();
@@ -1013,27 +1014,27 @@ function linkOnly(s){
 function setReading(active){
  $('run').disabled=active;$('cancelRead').hidden=!active;$('url').disabled=active;
  all('[data-mode],[data-p], [data-demo]').forEach(el=>el.disabled=active);
- $('run').querySelector('span').textContent=active?'正在通过飞书阅读器读取…':'读取并审查';
+ $('run').querySelector('span').textContent=active?'正在后台读取飞书…':'读取并审查';
 }
 function stopReading(){
  if(transfer){clearProgress();$('idle').hidden=false;transfer.abort();transfer=null;loading=false;setReading(false);version++}
 }
 $('cancelRead').onclick=()=>{stopReading();$('hint').textContent='已停止读取，没有生成报告。'};
 $('url').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();startRead()}};
-$('url').addEventListener('paste',e=>{const url=linkOnly(e.clipboardData?.getData('text')||'');if(url){e.preventDefault();$('url').value=url;$('hint').textContent=''}});
+$('url').addEventListener('paste',e=>{const url=linkOnly(e.clipboardData?.getData('text')||'');if(url){e.preventDefault();$('url').value=url;$('url').oninput()}});
 $('go').onclick=()=>{const url=getLink();if(url)window.open(url,'_blank','noopener,noreferrer')};
 function setReadState(s){$('readState').textContent=s;
- if(transfer&&progress?.step===1)showStage(1,s.includes('登录')?'等待飞书登录':'正在读取飞书文档',s)
+ if(transfer&&progress?.step===1)showStage(1,s.includes('登录')?'等待飞书登录':'正在后台读取飞书',s)
 }
-async function startRead(){
+async function startRead(interactiveLogin=false){
  if(loading||transfer||report?.aiBusy)return;
  const link=getLink();if(!link)return;
  if(!server){window.open('http://127.0.0.1:18762/#read='+encodeURIComponent(link),'_blank','noopener,noreferrer');$('hint').textContent='已尝试打开本机版。请在本机页点「读取并审查」。若未启动，点上方「如何启动」。';return}
  $('url').value=link;invalidate();let v=version;loading=true;transfer=new AbortController();setReading(true);
  const readStart=Date.now();beginProgress('link',readStart);
- setReadState('正在打开飞书浏览器…');
+ setReadState(interactiveLogin?'正在检查飞书登录状态…':'正在后台加载正文，可切换到其他应用。');
  try{
-  const resp=await fetch('/feishu',{method:'POST',signal:transfer.signal,headers:{'Content-Type':'application/json','X-Desk-Review':'1'},body:JSON.stringify({protocol:3,url:link})});
+  const resp=await fetch('/feishu',{method:'POST',signal:transfer.signal,headers:{'Content-Type':'application/json','X-Desk-Review':'1'},body:JSON.stringify({protocol:3,url:link,interactiveLogin:interactiveLogin===true})});
   if(!resp.ok)throw Error((await resp.json()).error||'请重新启动本机工作台。');
   const stream=resp.body.getReader(),decode=new TextDecoder();let buffer='',got=null;
   while(!got){
@@ -1043,9 +1044,18 @@ async function startRead(){
    const rows=buffer.split('\n');buffer=rows.pop();
    for(const row of rows){
     if(!row)continue;const event=JSON.parse(row);
+    if(event.kind==='error'&&event.needsLogin===true){
+     setReadState('需要登录飞书');
+     failProgress('点击下方按钮打开登录窗口。登录后窗口会自动收起，后台继续读取并审查。');
+     $('resultTitle').textContent='等待登录';$('progressTitle').textContent='需要登录飞书';
+     $('progressNote').textContent='尚未提交文档。你可以稍后再登录。';
+     $('loginAction').hidden=false;
+     $('loginFeishu').onclick=()=>{if(version===v&&getLink()===link)return startRead(true)};
+     return
+    }
     if(event.kind==='error')throw Error(event.message);
-    if(event.kind==='login')setReadState('请在飞书阅读器登录，登录后自动继续。');
-    if(event.kind==='progress')setReadState(event.retry?'目录或正文未核齐，正在重新加载…':event.waiting?'等待飞书继续加载正文，请保持阅读器可见…':'读取正文中　'+event.percent+'% · 已整理 '+event.lines+' 段'+(event.expected?' · 已见 '+event.headings+' 个标题，目录 '+event.expected+' 项':''));
+    if(event.kind==='login'&&$('readState').textContent!=='请在飞书窗口完成登录，随后会自动收起。')setReadState('请在飞书窗口完成登录，随后会自动收起。');
+    if(event.kind==='progress')setReadState(event.resumed?'正在后台继续读取…':event.retry?'目录或正文未核齐，正在后台重新加载…':event.waiting?'等待飞书继续加载正文，可切换到其他应用…':'后台读取中　'+event.percent+'% · 已整理 '+event.lines+' 段'+(event.expected?' · 已见 '+event.headings+' 个标题，目录 '+event.expected+' 项':''));
     if(event.kind==='ready')got=event
    }
   }

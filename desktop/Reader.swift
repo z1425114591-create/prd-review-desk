@@ -31,7 +31,26 @@ func token(_ url:URL)->String? {
     var status=NSTextField(labelWithString:"正在打开所选文档…")
     var launched=Date(), lastSeen=Date()
     var restarts=0
-    var login=false, counted=0, started=false, isDone=false
+    var login=false, counted=0, isDone=false
+    // Only an explicit click on the workbench sign-in button permits a window.
+    var canPresentLogin = CommandLine.arguments.contains("--interactive-login")
+    var loginSince:Date?
+    var viewportHeight:NSLayoutConstraint!
+    var viewportWidth:NSLayoutConstraint!
+    // Present only the sign-in form at the normal size. Give the hidden browser
+    // a tall logical viewport so the virtualized editor can render whole sections.
+    func sizeForReading(_ background:Bool){
+        let scale:CGFloat = background ? (restarts==0 ? 0.4 : 0.25) : 1
+        viewportWidth.constant=1060*scale
+        viewportHeight.constant=background ? (restarts==0 ? 12000 : 15000) : 720
+        browser.pageZoom=scale
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+    #if READER_TEST
+    var becameActive=false, becameKey=false
+    func applicationDidBecomeActive(_ notification:Notification){becameActive=true}
+    func windowDidBecomeKey(_ notification:Notification){becameKey=true}
+    #endif
     init(_ url:URL,_ js:String){requestURL=url;readerJS=js;super.init()}
     func applicationDidFinishLaunching(_ notification:Notification) {
         let config=WKWebViewConfiguration()
@@ -45,19 +64,22 @@ func token(_ url:URL)->String? {
             styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
         window.delegate=self
         window.isReleasedWhenClosed=false
+        window.isRestorable=false
         window.title="需求门禁  ·  飞书阅读器"
         window.center()
         let content=window.contentView!
         status.font=NSFont.systemFont(ofSize:13,weight:.medium)
         for v in [status,browser!] as [NSView] {v.translatesAutoresizingMaskIntoConstraints=false;content.addSubview(v)}
+        viewportWidth=browser.widthAnchor.constraint(equalToConstant:1060)
+        viewportHeight=browser.heightAnchor.constraint(equalToConstant:720)
         NSLayoutConstraint.activate([
             status.leadingAnchor.constraint(equalTo:content.leadingAnchor,constant:18),
             status.topAnchor.constraint(equalTo:content.topAnchor,constant:11),
             browser.topAnchor.constraint(equalTo:content.topAnchor,constant:40),
             browser.leadingAnchor.constraint(equalTo:content.leadingAnchor),
-            browser.trailingAnchor.constraint(equalTo:content.trailingAnchor),
-            browser.bottomAnchor.constraint(equalTo:content.bottomAnchor)])
-        window.orderFront(nil)
+            viewportWidth,viewportHeight])
+        // Maintain a real layout viewport for the virtualized document, even when not ordered in.
+        sizeForReading(true)
         browser.load(URLRequest(url:requestURL,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:36))
         DispatchQueue.main.asyncAfter(deadline:.now()+0.55){self.read()}
     }
@@ -82,15 +104,45 @@ func token(_ url:URL)->String? {
     }
     func showLogin(){
         if !login{
+            // An existing session may redirect through passport briefly.
+            if loginSince==nil {loginSince=Date()}
+            guard let since=loginSince,Date().timeIntervalSince(since)>2.5 else{next(0.5);return}
+            guard canPresentLogin else {
+                send(["kind":"error","needsLogin":true,"message":"飞书需要登录。请在工作台点「登录飞书并继续」后完成登录。"])
+                exit(0)
+            }
+            canPresentLogin=false
             login=true
-            status.stringValue="请在飞书官方页面完成登录。登录后将继续读取这篇文档，关闭窗口可取消。"
+            status.stringValue="请在飞书官方页面登录，完成后将自动收起窗口并继续后台读取。关闭窗口可取消。"
+            sizeForReading(false)
+            NSApp.setActivationPolicy(.accessory)
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps:true)
-            send(["kind":"login"])
+            if #available(macOS 14.0, *) {NSApp.activate()} else {NSApp.activate(ignoringOtherApps:true)}
         }
+        // A heartbeat lets the server detect a cancelled request even during login.
+        send(["kind":"login"])
         next(1)
     }
+    func resumeBackground(){
+        loginSince=nil
+        guard login else{return}
+        window.orderOut(nil)
+        sizeForReading(true)
+        NSApp.setActivationPolicy(.prohibited)
+        login=false
+        lastSeen=Date()
+        send(["kind":"progress","lines":0,"percent":0,"resumed":true])
+    }
+    func webView(_ webView:WKWebView,didCommit navigation:WKNavigation!){
+        if let url=webView.url,token(url)==token(requestURL){resumeBackground()}
+    }
     func read(){
+        #if READER_TEST
+        if !login {
+            let state="visible=\(window.isVisible) key=\(window.isKeyWindow || becameKey) active=\(NSApp.isActive || becameActive)\n"
+            FileHandle.standardError.write(Data(state.utf8))
+        }
+        #endif
         if Date().timeIntervalSince(launched)>240 {fail("读取已超时，未生成结果。请确认已登录并重试。")}
         if !login && Date().timeIntervalSince(lastSeen)>38 {fail("飞书未显示可核对的正文，可能尚未加载、需要登录或该链接不是文档。")}
         guard let url=browser.url,allowed(url) else {next();return}
@@ -117,21 +169,18 @@ func token(_ url:URL)->String? {
                 if self.restarts==0 && Date().timeIntervalSince(self.launched)<147 {
                     self.restarts+=1
                     self.lastSeen=Date()
-                    self.status.stringValue="章节尚未核齐，正在重新加载。请保持阅读器可见。"
+                    self.resumeBackground()
+                    self.sizeForReading(true)
                     send(["kind":"progress","lines":0,"percent":0,"retry":true])
                     self.browser.reloadFromOrigin()
                     self.next(1.3)
                     return
                 }
-                fail("本次未能核齐目录、正文或文末，已停止审查。请保持阅读器可见后重试，或上传完整文档。")
+                fail("本次后台读取未能核齐目录、正文或文末，已停止审查。请重试或上传完整文档。")
             case "oversize": fail("正文或段落过多，请按章节拆分后再审。")
             case "progress":
-                self.login=false;self.lastSeen=Date()
-                let num=msg["lines"] as? Int ?? 0
-                let expected=msg["expected"] as? Int ?? 0
-                let headings=msg["headings"] as? Int ?? 0
-                let part=expected>0 ? " · 标题 \(headings)/\(expected)" : ""
-                self.status.stringValue="已整理 \(num) 段\(part) · 正在核对全文，请保持阅读器可见。关闭可取消。"
+                self.resumeBackground()
+                self.lastSeen=Date()
                 send(msg)
             case "ready":
                 self.isDone=true;self.window.orderOut(nil);send(msg);exit(0)
@@ -147,6 +196,6 @@ guard let initial=readLine(),let url=URL(string:initial),token(url) != nil,
 }
 let app=NSApplication.shared
 let delegate=Reader(url,js)
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(.prohibited)
 app.delegate=delegate
 app.run()

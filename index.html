@@ -21,7 +21,7 @@
 </button>
 <div id="editor" hidden><div class="filename"><span id="name"></span><button class="ghost" id="refreshDoc" hidden>重新读取并审查</button><span id="length"></span></div><textarea id="draft" aria-label="需求正文" placeholder="把 PRD 或一句话需求粘贴到这里…&#10;&#10;可以一并贴上会议结论、设计反馈或测试发现。"></textarea></div>
 <div id="linkform"><label for="url"><i data-i="link"></i>飞书文档链接</label><input id="url" type="url" placeholder="粘贴飞书文档或知识库链接" autocomplete="off" spellcheck="false">
-<p>通过本机飞书阅读器打开原文。受限文档首次可能需要登录，读完后在这里直接出结果。</p>
+<p>飞书在后台读取，不会弹出文档窗口。可切换到其他应用，进度和报告留在这里。</p>
 <div class="actions"><span id="readState" role="status">支持 Doc、Docx 和知识库文档页</span><button id="cancelRead" hidden class="ghost">取消读取</button><button id="go" class="ghost">查看原文 ↗</button></div></div>
 
 </div>
@@ -39,6 +39,7 @@
 <div id="stepLabel"></div>
 <h3 role="status" id="progressTitle"></h3>
 <p id="progressHint"></p>
+<div id="loginAction" hidden><button type="button" id="loginFeishu" class="soft">登录飞书并继续</button></div>
 <div class="elapsedBox">已用时间 <time id="elapsed" role="timer">00:00</time></div>
 </div>
 <div id="syncDetails"></div><div class="modelLine"><span><b id="modelSummary"></b><small id="modelDuration"></small></span><button id="runLog" class="ghost green">调用记录 ↗</button></div>
@@ -62,4 +63,4 @@
 <footer><span>PRD Review　/　A1 需求门禁</span><span>需求工作台　·　按段审查　·　不回写原文</span></footer></main>
 <dialog id="modal"><div class="row"><h2 id="modalTitle"></h2><button id="close" aria-label="关闭"><i data-i="x"></i></button></div><div id="info"></div></dialog><div role="status" id="toast" hidden></div>
 <input type="file" hidden multiple id="evidence" accept=".json">
-<script src="app.js?v=6"></script></body></html>
+<script src="app.js?v=7"></script></body></html>
