@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob:; worker-src blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob:; img-src data: blob:; base-uri 'none'; form-action 'none'; object-src 'none'">
-<meta name="referrer" content="no-referrer"><title>需求门禁 Agent · PRD Review</title><link rel="stylesheet" href="style.css?v=6"><script src="entry.js?v=4"></script></head><body>
+<meta name="referrer" content="no-referrer"><title>需求门禁 Agent · PRD Review</title><link rel="stylesheet" href="style.css?v=7"><script src="entry.js?v=4"></script></head><body>
 <header><div class="nav wrap">
 <div class="brand"><svg width="36" height="38" viewBox="0 0 40 40" fill="none"><path d="M20 1 37 9v10q0 12-17 20Q3 31 3 19V9z" fill="#3ce1c1"/><path d="M20 7 8 13v7q0 8 12 14z" fill="#18b59f"/><path d="m12 20 5.5 5.5L29 14" stroke="#0b2433" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg><b>PRD Review</b><span>产品工作台</span></div>
 <nav><button data-nav="work" class="active">需求审查</button><button data-nav="history">审查记录</button><button data-nav="rules">规则库</button></nav>
@@ -31,7 +31,7 @@
 <button id="run" class="primary"><i data-i="scan"></i><span>开始审查</span><i data-i="arrow"></i></button>
 <div class="privacy"><i data-i="shield"></i>正文和文件由浏览器处理。使用 GPT-6.3 请进入本机完整版。</div></div></article>
 <article class="panel output">
-<div class="row"><h2><i data-i="list"></i><span id="resultTitle">审查结果</span></h2><div class="actions"><button id="save" class="ghost" disabled><i data-i="save"></i>保存记录</button><button id="export" class="ghost" disabled><i data-i="download"></i>导出修改稿</button></div></div>
+<div class="row"><h2><i data-i="list"></i><span id="resultTitle">审查结果</span></h2><div class="actions"><button id="save" class="ghost" disabled><i data-i="save"></i>保存记录</button><button id="export" class="ghost" disabled><i data-i="download"></i>导出修订稿</button></div></div>
 <div class="rail"><div>文档解析</div><div>复盘核对</div><div>代码同步与预审</div><div id="stageFour">文档修改</div></div>
 <section id="running" class="progressBox" hidden>
 <div class="progressCore">
@@ -63,4 +63,4 @@
 <footer><span>PRD Review　/　A1 需求门禁</span><span>需求工作台　·　按段审查　·　不回写原文</span></footer></main>
 <dialog id="modal"><div class="row"><h2 id="modalTitle"></h2><button id="close" aria-label="关闭"><i data-i="x"></i></button></div><div id="info"></div></dialog><div role="status" id="toast" hidden></div>
 <input type="file" hidden multiple id="evidence" accept=".json">
-<script src="app.js?v=7"></script></body></html>
+<script src="app.js?v=8"></script></body></html>

@@ -159,7 +159,7 @@ function evaluateDraft(text,scope,answers={},example=null){
  const test=(entry,action,expect)=>r.tests.push([entry,action,expect]);
  const ask=(id,rule,q,why,opts,re)=>{
    const ans=answers[id];
-   if(ans && ans.trim()){r.selected.push([q,ans]);r.patch.push(ans);return}
+   if(ans && ans.trim()){(r.selectionSource??={})[q]=src(re);r.selected.push([q,ans]);r.patch.push(ans);return}
    r.questions.push({id,rule,q,why,opts,source:src(re)});
  };
  const hist=example && example.text===t && example.scope.join()===scope.join() && example.patch;
@@ -311,7 +311,8 @@ function docGaps(raw,r,answers={},model=[]){
  }
  for(const [title,answer] of r.selected){
   const id=Object.keys(answers).find(id=>answers[id]===answer);
-  add(title,linkId[id]||/待定|待决/,'本轮已确认，需把决定写回对应条款。',answer,'你在本轮确认的选择','已选择','改写')
+  const selectedN=Number(r.selectionSource?.[title]?.match(/^第 (\d+)/)?.[1]);
+  add(title,selectedN||linkId[id]||/待定|待决/,'本轮已确认，需把决定写回对应条款。',answer,'你在本轮确认的选择','已选择','改写')
  }
  for(const e of r.reviewEdits||[])if(e&&e.quote&&e.body&&t.includes(e.quote))add(e.title,rows.find(x=>x.quote.includes(e.quote))?.n,e.why,e.body,e.basis,'审查建议',e.op);
  for(const z of model){
@@ -563,6 +564,120 @@ function probePanel(r){
 }
 
 ;
+// Compose only from this review's surviving paragraphs. Never execute document markup.
+function revisionKey(e){return JSON.stringify([e.n,e.quote,e.title,e.op,e.tag,e.body])}
+function revisionPlan(r){
+ if(r.aiBusy||r.aiError||r.code?.busy||typeof r.originalText!=='string')return null;
+ const lines=r.originalText.split(/\r?\n/),byNumber=[null],items=[],outside=[];
+ const parts=lines.map(raw=>{
+  const part={raw,entries:[]};
+  if(raw.trim()){part.n=byNumber.length;byNumber.push(part)}
+  return part
+ });
+ for(const [i,e] of r.edits.entries()){
+  const p=byNumber[e.n],decision=r.revisions?.[revisionKey(e)]||{};
+  const choice=e.tag==='待选择',answered=e.tag==='已选择';
+  const model=e.tag==='模型建议'?r.suggestions?.find(x=>x.title===e.title&&x.n===e.n):null;
+  const anchored=p&&p.raw.trim()===e.quote;
+  // Only remove a resolved standalone question. Preserve any context in mixed paragraphs.
+  const singleQuestion=answered&&/^(?:待决|待定|待确认)?[^。！？；，、,\n]{2,70}(?:[？?]|待定。?|待决。?|待确认。?)$/.test(e.quote)&&/是否|还是/.test(e.quote);
+  const replace=singleQuestion||(!choice&&!answered&&e.op!=='补写');
+  const quote=replace&&model?model.quote:e.quote;
+  const start=anchored&&quote?p.raw.indexOf(quote):-1;
+  const ambiguous=replace&&(start<0||p.raw.lastIndexOf(quote)!==start);
+  const approved=answered||e.tag==='已有依据';
+  const state=choice?'question':decision.state||(approved?'accept':'pending');
+  const body=choice?e.title:decision.text||editCopy(e);
+  const a={i,e,body,quote,choice,answered,state,replace,start,end:start+(quote||'').length,
+    warning:!anchored?'原句位置已改变':ambiguous?'引文无法唯一定位':''};
+  if(!a.warning&&replace&&state==='accept'&&p.entries.some(b=>b.replace&&b.state==='accept'&&!b.warning&&a.start<b.end&&b.start<a.end))a.warning='与已采纳的改写重叠';
+  if(!anchored)outside.push(a);else p.entries.push(a);
+  items.push(a)
+ }
+ for(const p of parts){
+  let content=p.raw;
+  const accepted=p.entries.filter(x=>x.state==='accept'&&!x.warning);
+  for(const a of accepted.filter(x=>x.replace).sort((a,b)=>b.start-a.start)){
+   content=content.slice(0,a.start)+a.body+content.slice(a.end)
+  }
+  p.content=content;p.extra=[];
+  for(const x of p.entries){
+   if(x.state==='skip')continue;
+   if(x.warning)p.extra.push('【待核实 · '+x.warning+'】'+x.body);
+   else if(x.choice)p.extra.push('【待确认】'+x.body);
+   else if(x.state==='pending')p.extra.push('【建议'+(x.replace?'改写':'补充')+' · 待确认】'+x.body);
+   else if(!x.replace&&!content.includes(x.body))p.extra.push(x.body)
+  }
+  p.updated=content!==p.raw;
+ }
+ const full=parts.map(p=>[p.content,...p.extra].join('\n')).join('\n');
+ const applied=items.filter(x=>x.state==='accept'&&!x.warning).length,skipped=items.filter(x=>x.state==='skip').length;
+ const pending=items.length-applied-skipped;
+ const warning=[Object.values(r.revisions||{}).some(a=>a.state==='accept')?'合入后的正文尚未复审':'',r.aiDone?'已完成模型审查':'仅规则检查，未调用模型',r.code?.passed?'已核对预审回执':'代码证据待核实',
+   r.originalOpen?'原文另有 '+r.originalOpen+' 段待确认':'',r.hasImages?'另有 '+r.hasImages+' 处图片或嵌入内容需对照原稿':'',
+   outside.length?'有 '+outside.length+' 处无法定位，已保留在修改清单':''].filter(Boolean).join(' · ');
+ const counts='已合入 '+applied+' 处　待确认 '+pending+' 处　未采纳 '+skipped+' 处';
+ const header='# '+r.title+' · 完整修订稿\n\n> '+counts+'。'+warning+'。本稿仅供评审，未写回原文。';
+ return {items,parts,counts,warning,full,markdown:header+'\n\n'+full}
+}
+function revisionPanel(r){
+ const plan=revisionPlan(r);
+ if(!plan)return '';
+ const probes=questionsFor(r);
+ function card(a){
+  const {e,i}=a;
+  const selected=a.state==='accept'&&!a.warning,skipped=a.state==='skip';
+  const label=skipped?'未采纳':a.warning|| (selected?'已合入':a.choice?'待选择':'待确认');
+  const q=probes.find(v=>v.title===e.title);
+  const action=(v,s)=>`<button class="ghost green" data-revise="${v}" data-index="${i}">${s}</button>`;
+  return `<div id="rev-${i}" class="revCard ${skipped?'muted':selected?'accepted':''}">
+   <div class="revLine"><strong>${label} · 第 ${e.n} 段 · ${esc(e.title)}</strong>
+   <div class="actions">${a.choice?'<button class="ghost green" data-tab="ask">去选择 →</button>':a.answered?'<button class="ghost green" data-tab="ask">已选决定</button>':
+   (a.state==='pending'&&!a.warning?action('accept',a.replace?'采纳改写':'采纳')+action('edit','调整'):'')+
+   (a.state!=='pending'?action('reset','撤销'):'')+(!skipped?action('skip','不采纳'):'')}</div></div>
+   <details><summary>${a.replace?'对照原句':'修改依据'}${q?'与追问':''}</summary>
+    <p>原文　${esc(a.quote)}</p>${!a.choice?'<p>拟写入　'+esc(a.body)+'</p>':''}
+    <p>${esc(e.why)}　${esc(e.basis)}</p>${q?'<p>'+esc(q.question)+'</p><p>验证　'+esc(q.verify)+'</p>':''}
+   </details></div>`
+ }
+ const body=plan.parts.map(p=>`<div class="revText${p.updated?' rewritten':''}">${esc(p.content)||'<br>'}</div>`+
+   p.extra.map(s=>`<div class="revText ${s.startsWith('【')?'proposed':'rewritten'}">${esc(s)}</div>`).join('')+
+   p.entries.map(card).join('')).join('');
+ return `<section class="revision"><div class="editTools"><b>完整修订稿</b><div class="actions"><button id="copyRevision" class="ghost green">复制正文</button><button id="saveRevision" class="soft">导出修订稿</button></div></div>
+  <p class="revCounts">${plan.counts}</p><p class="source">${esc(plan.warning)}。按已读文字排版，原文件不变。橙色建议保留待确认标记，采纳后合入正文。调整只在本机生效。</p>
+  ${plan.items.length?'<div class="revJump">'+plan.items.map(x=>'<a href="#rev-'+x.i+'">第 '+x.e.n+' 段 · '+esc(x.e.title)+'</a>').join('')+'</div>':'<p class="notice">本轮没有可定位的改动，以下保留已读原文。</p>'}
+  <article class="revPaper">${body}${plan.items.filter(a=>a.warning==='原句位置已改变').map(card).join('')}</article></section>`
+}
+function exportRevision(){
+ if(!report||$('report').hidden||report.originalText!==text())return;
+ const plan=revisionPlan(report);
+ if(plan)download('完整修订稿-'+report.title.replace(/[\\/:*?"<>|\s]+/g,'-').slice(0,40)+'.md',plan.markdown)
+}
+function revisionButtons(r){
+ if($('saveRevision'))$('saveRevision').onclick=exportRevision;
+ if($('copyRevision'))$('copyRevision').onclick=()=>copy(revisionPlan(r).full);
+ if($('downloadEdits'))$('downloadEdits').onclick=()=>download('文档修改清单.md',editsMarkdown(r));
+ all('[data-revise]').forEach(btn=>btn.onclick=()=>{
+  if(report!==r||$('report').hidden)return;
+  const i=Number(btn.dataset.index),a=revisionPlan(r).items[i],k=revisionKey(a.e);
+  const applyChange=(state,value)=>{
+   if(report!==r||$('report').hidden)return;
+   r.revisions??={};
+   if(state==='reset')delete r.revisions[k];else r.revisions[k]={state,text:value};
+   const top=$('rev-'+i).getBoundingClientRect().top;
+   render();window.scrollBy(0,$('rev-'+i).getBoundingClientRect().top-top)
+  };
+  if(btn.dataset.revise!=='edit')return applyChange(btn.dataset.revise,a.body);
+  modal('调整后采纳','<p>'+esc(a.replace?'仅替换下面的原句':'在下面这段之后补入')+'</p><blockquote>'+esc(a.quote)+'</blockquote><textarea id="revisionInput" aria-label="修订文字" maxlength="4000"></textarea><button class="soft" id="confirmRevision">确认并合入</button>');
+  $('revisionInput').value=a.body;$('revisionInput').focus();
+  $('confirmRevision').onclick=()=>{
+   const value=$('revisionInput').value.trim();if(!value)return toast('请填写要合入的内容。');
+   $('modal').close();applyChange('accept',value)
+  }
+ })
+}
+
+;
 function editCopy(e){return e.body}
 function kindLabel(e){return e.tag==='待选择'?'备选写法，待你选择':e.tag==='模型建议'?'模型建议，待确认':e.tag==='建议稿'?'建议稿，待确认':e.tag}
 function quoteGap(e){
@@ -582,7 +697,7 @@ function modelPayload(r){
 function editsPanel(r){
  const list=r.edits;
  const intro=probePanel(r)+`<details class="reviewProof"><summary>${esc(coverageLine(r))} · 查看核对记录</summary><div class="copytext">${esc(auditExcerpt(r))}</div></details><div class="editTools"><b>按原文修改</b>
- <div class="actions">${list.length?'<button class="ghost green" id="allEdits">复制修改清单</button>':''}</div></div>
+ <div class="actions">${list.length?'<button class="ghost green" id="allEdits">复制修改清单</button><button class="ghost" id="downloadEdits">导出修改清单</button>':''}</div></div>
   ${r.hasImages?'<p class="picwarn">本次依据文字判断。请对照 '+r.hasImages+' 处图片或嵌入内容，避免重复补写。</p>':''}`;
  return intro+(list.length?list.map((e,i)=>`<article class="editItem ${grade(e)}">
  <div class="kicker"><span>${esc(e.op)} · ${esc(kindLabel(e))}</span><button class="ghost green" data-locate="${i}">定位第 ${e.n} 段 ↗</button></div>
@@ -847,7 +962,9 @@ function review(refresh=false,invoke=false,started=Date.now(),source='text'){
   return false
  }
  if(invoke&&server){beginProgress(source,started);showStage(2,'正在核对复盘规则','比对当前原文、适用场景和已列待确认项。')}
+ const retained=report?.originalText===text()&&round>1?report.revisions:null;
  version++;round=round||1;report=evaluateDraft(text(),scope,answers,demo);pending={};
+ report.originalText=text();report.revisions=retained||{};
  if($('url').value&&feishu($('url').value))report.url=feishu($('url').value);
  apply01(text(),report,answers,report.url||"");addDocSource(report);
  report.paragraphs=lineMap(text()).length;
@@ -877,8 +994,8 @@ function render(){
  if(!report||report.aiBusy||report.aiError||report.code?.busy||$('report').hidden)return;
  const r=report, q=r.questions, p=r.patch, n=r.notes, t=r.tests;
  all('.rail div').forEach((el,i)=>el.className=i===2&&!r.code?.passed?'todo':'done');
- let tabs=[['patch','文档修改',r.edits.length],['ask','待决',q.length],['notes','核实项',n.filter(x=>!['已决','技术选择','历史对照','产品未决定'].includes(x[0])&&!(x[0]==='代码预审'&&x[1]==='复核')).length],['retro','复盘',r.cases.length],['code','代码预审',''],['tests','验收',t.length]];
- const extra=(r.extraAsk||[]).filter(s=>!q.some(x=>x.q===s));const numQ=q.length+extra.length;tabs[1][2]=numQ;const previous=r.aiDone?'GPT-6.3 Astra':r.aiBusy?'GPT-6.3 处理中':r.aiError?'仅本机结果':r.checked?'复核回执':r.history?'样例回放':demo?'练习草稿':'本地规则初审';
+ let tabs=[['patch','文档修改',r.edits.length],['revision','完整修订稿',''],['ask','待决',q.length],['notes','核实项',n.filter(x=>!['已决','技术选择','历史对照','产品未决定'].includes(x[0])&&!(x[0]==='代码预审'&&x[1]==='复核')).length],['retro','复盘',r.cases.length],['code','代码预审',''],['tests','验收',t.length]];
+ const extra=(r.extraAsk||[]).filter(s=>!q.some(x=>x.q===s));const numQ=q.length+extra.length;tabs[2][2]=numQ;const previous=r.aiDone?'GPT-6.3 Astra':r.aiBusy?'GPT-6.3 处理中':r.aiError?'仅本机结果':r.checked?'复核回执':r.history?'样例回放':demo?'练习草稿':'本地规则初审';
  let head=`<div class="banner ${numQ?'alert':r.status==='可提需'?'pass':''}"><div class="row"><h3>修改建议 · ${r.edits.length} 条</h3><span class="tiny">${previous}　·　第 ${round} 轮</span></div><p>${esc(r.docSummary)}</p><span class="tiny">提需结论　${esc(r.status)}　·　${esc(scope.join(' / '))}　·　${numQ} 项新增待决${r.originalOpen?` · 原稿待确认 ${r.originalOpen} 段`:''}　·　${t.length} 项待验收</span></div>
  ${r.aiInfo?'<div role="status" class="notice modelState '+(r.aiError?'failed':r.aiBusy?'busy':'complete')+'">'+esc(r.aiInfo)+'</div>':''}<div class="statusRow"><button id="matched" data-tab="retro">相关复盘 · ${r.cases.length} 项</button><button data-tab="code" class="codeState" id="codeState">正在预审代码…</button></div><div class="source" role="status" hidden id="current03"></div><div class="tabs">${tabs.map(([k,label,num])=>`<button data-tab="${k}" class="${k===tab?'active':''}">${label} ${num}</button>`).join('')}</div>`;
  let body='';
@@ -893,6 +1010,7 @@ function render(){
    body+=r.selected.map(([question,a])=>`<div class="item"><div class="label">本次已选</div><b>${esc(question)}</b><p>${esc(a)}</p></div>`).join('');
  }else if(tab==='patch'){
    body=editsPanel(r)
+ }else if(tab==='revision'){body=revisionPanel(r)
  }else if(tab==='retro'){body=retroView(r)
  }else if(tab==='code'){body=codeView(r)
  }else if(tab==='notes'){
@@ -901,11 +1019,11 @@ function render(){
  }else{
   body='<div class="notice">以下均为待执行用例。各端分别记录构建、实际结果和截图，未实测不标通过。</div>'+t.map(([e,a,b],i)=>`<div class="item"><div class="label">${('0'+(i+1)).slice(-2)}　${esc(e)}</div><div>${esc(a)}</div><p>${esc(b)}</p></div>`).join('');
  }
- $('report').innerHTML=receiptStrip(r)+syncPanel(r)+head+body+`<div id="bottom"><button class="ghost green" id="nextTab">${tab==='tests'?'复制验收清单':'查看'+(tab==='ask'?'文档修改':tab==='patch'?(numQ?'待决问题':'核实项'):'验收清单')} ${icon(tab==='tests'?'paste':'arrow')}</button><button class="ghost" id="fullEvidence">导出完整依据</button><button class="ghost" id="proof">${icon('shield')}补充预审证据</button></div>`;
- if($('fullEvidence'))$('fullEvidence').onclick=()=>download('需求审查依据.md',markdown());
+ $('report').innerHTML=receiptStrip(r)+syncPanel(r)+head+body+`<div id="bottom"><button class="ghost green" id="nextTab">${tab==='tests'?'复制验收清单':'查看'+(tab==='ask'?'文档修改':tab==='patch'?'完整修订稿':tab==='revision'?(numQ?'待决问题':'核实项'):'验收清单')} ${icon(tab==='tests'?'paste':'arrow')}</button><button class="ghost" id="fullEvidence">导出完整依据</button><button class="ghost" id="proof">${icon('shield')}补充预审证据</button></div>`;
+ if($('fullEvidence'))$('fullEvidence').onclick=()=>download('需求审查依据.md',markdown()+'\n\n---\n\n'+revisionPlan(r).markdown);
  if($('apply'))$('apply').onclick=apply;
- editButtons(r);
- $('nextTab').onclick=()=>{if(tab==='tests')copy(testText());else{tab=tab==='ask'?'patch':tab==='patch'?(numQ?'ask':'notes'):'tests';render();focusReport()}};
+ editButtons(r);revisionButtons(r);
+ $('nextTab').onclick=()=>{if(tab==='tests')copy(testText());else{tab=tab==='ask'?'patch':tab==='patch'?'revision':tab==='revision'?(numQ?'ask':'notes'):'tests';render();focusReport()}};
  $('proof').onclick=evidenceDialog;stageLabel();if($('retryCode'))$('retryCode').onclick=()=>{if(Object.values(pending).some(Boolean))return toast('先确认本轮选择，再重新预审。');const current=report;tab='code';$('report').hidden=true;$('report').innerHTML='';$('save').disabled=$('export').disabled=true;
  $('resultTitle').textContent='正在重新预审代码…';$('run').disabled=true;
  auto03(current,true).then(()=>showReport(current))};
@@ -928,7 +1046,7 @@ async function copy(s){
  catch{modal('请手动复制','<textarea id="manual" readonly></textarea>');$('manual').value=s;$('manual').select()}
 }
 function download(name,s){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'text/markdown;charset=utf-8'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
-$('export').onclick=()=>!$('report').hidden&&download('文档修改-'+report.title.replace(/[\\/:*?"<>|\s]+/g,'-').slice(0,40)+'.md',editsMarkdown(report));
+$('export').onclick=exportRevision;
 function data(){return {t:text(),scope,answers}}
 async function fingerprint(){let bytes=new TextEncoder().encode(JSON.stringify(data()));return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('')}
 function evidenceDialog(){
@@ -982,13 +1100,14 @@ function persist(list){try{localStorage.setItem(key,JSON.stringify(list));return
 $('save').onclick=()=>{
  if(!report||$('report').hidden)return;
  const list=saved();if(list.length>=30)return toast('已保存 30 份，请先移除不再需要的记录。');
- list.unshift({...data(),name,round,trail,demo:demo?.key,url:$('url').value,stamp:new Date().toLocaleString('zh-CN',{hour12:false}),title:report.title,status:report.status,markdown:markdown()});
+ list.unshift({...data(),name,round,trail,demo:demo?.key,url:$('url').value,stamp:new Date().toLocaleString('zh-CN',{hour12:false}),title:report.title,status:report.status,markdown:markdown(),revision:revisionPlan(report)?.markdown});
  if(persist(list))toast('已将正文和报告保存在当前浏览器')
 };
 function records(){
  let list=saved();
- $('history').innerHTML='<div class="intro"><div><h1>审查记录</h1><p>仅显示你在当前浏览器主动保存的记录，包含原文和报告。最多 30 份。</p></div><button data-nav="work" class="outline">返回工作台</button></div><div class="panel">'+(list.map((x,i)=>`<div class="item"><div><b>${esc(x.title)}</b><p>${esc(x.stamp)}　·　${esc(x.scope.join(' / '))}　·　${esc(x.status)}</p></div><div class="actions"><button data-open="${i}" class="soft">载入复审</button><button data-read="${i}" class="ghost">原报告</button><button class="ghost" data-del="${i}">移除</button></div></div>`).join('')||'<div class="empty"><h3>暂无保存的审查</h3><p>审完后点「保存记录」，即可在这里复审和查看当时的报告。</p></div>')+'</div>';
+ $('history').innerHTML='<div class="intro"><div><h1>审查记录</h1><p>仅显示你在当前浏览器主动保存的记录，包含原文和报告。最多 30 份。</p></div><button data-nav="work" class="outline">返回工作台</button></div><div class="panel">'+(list.map((x,i)=>`<div class="item"><div><b>${esc(x.title)}</b><p>${esc(x.stamp)}　·　${esc(x.scope.join(' / '))}　·　${esc(x.status)}</p></div><div class="actions"><button data-open="${i}" class="soft">载入复审</button><button data-read="${i}" class="ghost">原报告</button>'+(x.revision?'<button class="ghost green" data-revision="'+i+'">导出修订稿</button>':'')+'<button class="ghost" data-del="${i}">移除</button></div></div>`).join('')||'<div class="empty"><h3>暂无保存的审查</h3><p>审完后点「保存记录」，即可在这里复审和查看当时的报告。</p></div>')+'</div>';
  all('[data-open]').forEach(b=>b.onclick=()=>protect(()=>{let x=list[+b.dataset.open];navigate('work');$('url').value=x.url||'';insert(x.t,x.name,demos.find(d=>d.key===x.demo));scope=x.scope;round=x.round;answers=x.answers;trail=x.trail;meta();toast(server?'已载入，点击重新审查可调用 GPT-6.3。':'已载入保存的原文和选项。')}));
+ all('[data-revision]').forEach(b=>b.onclick=()=>download('保存的修订稿.md',list[+b.dataset.revision].revision));
  all('[data-read]').forEach(b=>b.onclick=()=>{const x=list[+b.dataset.read];modal('保存时的报告','<div class="copytext">'+esc(x.markdown)+'</div><button class="soft" id="dl">导出原报告</button>');$('dl').onclick=()=>download('历史审查.md',x.markdown)});
  all('[data-del]').forEach(b=>b.onclick=()=>{modal('移除本机记录？','<p>仅移除这份浏览器记录，不影响原文件。</p><button class="outline" id="del">确认移除</button>');$('del').onclick=()=>{list.splice(+b.dataset.del,1);persist(list);$('modal').close();records()}})
 }
@@ -1112,6 +1231,6 @@ function enterWorkbench(){
   }
  }
 }
-$('help').onclick=()=>{modal('使用需求门禁',`<p>粘贴正文、拖入文档，或用本机版读取飞书原文。确认涉及端后，点左侧审查。</p><p>先打开「文档修改」核对原句、缺失原因和建议写法。「待决」只保留需要你确定的行为。选好后可复审，最多三轮。缺少依据的部分留在「核实项」和「代码预审」。</p><p>「保存记录」将正文与报告保存在当前浏览器。导出修改稿可保留 Markdown 文件，工作台不会回写原文。</p>${server?'<p>本人登录的 Codex 负责 GPT-6.3 审查。如调用失败，页面会明确标注仅本机结果。样例、切换选项卡和查看历史不调用模型。</p>':'<button class="soft" id="how">如何启用 GPT-6.3 和飞书</button>'}`);if($('how'))$('how').onclick=setup};
+$('help').onclick=()=>{modal('使用需求门禁',`<p>粘贴正文、拖入文档，或用本机版读取飞书原文。确认涉及端后，点左侧审查。</p><p>先打开「文档修改」核对原句、缺失原因和建议写法。「待决」只保留需要你确定的行为。选好后可复审，最多三轮。缺少依据的部分留在「核实项」和「代码预审」。</p><p>「保存记录」将正文与报告保存在当前浏览器。在「完整修订稿」中逐条调整或采纳建议，导出 Markdown 文件，工作台不会回写原文。</p>${server?'<p>本人登录的 Codex 负责 GPT-6.3 审查。调用失败时不显示本轮报告。样例、切换选项卡和查看历史不调用模型。</p>':'<button class="soft" id="how">如何启用 GPT-6.3 和飞书</button>'}`);if($('how'))$('how').onclick=setup};
 enterWorkbench();
 
